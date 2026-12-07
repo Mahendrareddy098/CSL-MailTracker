@@ -1,0 +1,13 @@
+node_modules/
+.next/
+build/
+.plasmo/
+dist/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+.csl-documents/
+/Magio-main/

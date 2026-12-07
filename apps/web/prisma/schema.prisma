@@ -1,0 +1,162 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id                    String    @id @default(cuid())
+  username              String    @unique
+  email                 String?
+  googleSub             String?
+  name                  String?
+  avatarUrl             String?
+  googleRefreshTokenEnc String?
+  googleScope           String?
+  passwordHash          String
+  apiToken              String    @unique
+  smtpUser              String?
+  smtpPassEnc           String?
+  createdAt             DateTime  @default(now())
+  sessions              Session[]
+  emails                Email[]
+  documents             Document[]
+
+  @@index([email])
+  @@index([googleSub])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+model Email {
+  id             String           @id @default(cuid())
+  userId         String
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject        String
+  recipient      String
+  sender         String
+  senderIp       String?
+  idempotencyKey String?
+  deliveryMode   String           @default("shared_pixel")
+  createdAt      DateTime         @default(now())
+  recipients     EmailRecipient[]
+  views          ViewLog[]
+  clicks         ClickLog[]
+  documents      Document[]
+  documentLinks  DocumentLink[]
+
+  @@index([userId, idempotencyKey])
+}
+
+model EmailRecipient {
+  id             String     @id @default(cuid())
+  emailId        String
+  email          Email      @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  address        String
+  type           String     @default("to")
+  deliveryStatus String     @default("pending")
+  sentAt         DateTime?
+  messageId      String?
+  deliveryError  String?
+  createdAt      DateTime   @default(now())
+  views          ViewLog[]
+  clicks         ClickLog[]
+  documentLinks  DocumentLink[]
+}
+
+model ViewLog {
+  id          String          @id @default(cuid())
+  emailId     String
+  email       Email           @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  recipientId String?
+  recipient   EmailRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  viewedAt    DateTime        @default(now())
+  ipAddress   String?
+  userAgent   String?
+  city        String?
+  region      String?
+  country     String?
+  browser     String?
+  os          String?
+  device      String?
+}
+
+model ClickLog {
+  id          String          @id @default(cuid())
+  emailId     String
+  email       Email           @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  recipientId String?
+  recipient   EmailRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  clickedAt   DateTime        @default(now())
+  url         String
+  ipAddress   String?
+  userAgent   String?
+  browser     String?
+  os          String?
+  device      String?
+}
+
+model Document {
+  id          String         @id @default(cuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailId     String?
+  email       Email?         @relation(fields: [emailId], references: [id], onDelete: SetNull)
+  filename    String
+  contentType String
+  sizeBytes   Int
+  storagePath String
+  createdAt   DateTime       @default(now())
+  links       DocumentLink[]
+  views       DocumentView[]
+
+  @@index([userId, createdAt])
+  @@index([emailId])
+}
+
+model DocumentLink {
+  id               String          @id @default(cuid())
+  documentId       String
+  document         Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  emailId          String?
+  email            Email?          @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  recipientId      String?
+  recipient        EmailRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  recipientAddress String?
+  createdAt        DateTime        @default(now())
+  views            DocumentView[]
+
+  @@unique([documentId, recipientId])
+  @@index([documentId])
+  @@index([emailId])
+}
+
+model DocumentView {
+  id              String       @id @default(cuid())
+  documentId      String
+  document        Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  linkId          String
+  link            DocumentLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  recipientId     String?
+  viewedAt        DateTime     @default(now())
+  durationSeconds Int          @default(0)
+  downloaded      Boolean      @default(false)
+  downloadedAt    DateTime?
+  ipAddress       String?
+  userAgent       String?
+  browser         String?
+  os              String?
+  device          String?
+
+  @@index([documentId, viewedAt])
+  @@index([linkId])
+}
