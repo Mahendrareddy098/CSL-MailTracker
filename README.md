@@ -5,7 +5,7 @@
 <h1 align="center">CSL - MailTracker</h1>
 
 <p align="center">
-  <em>Know when your Gmail messages are opened. A Chrome extension drops a tracking pixel on send, your own server records each open, and you see the result inside Gmail and on a dashboard.</em>
+  <em>Know when your Gmail messages are opened. A Chrome extension drops a tracking pixel on send, your own server records each open, and you see the result inside Gmail and on a dashboard.  </em>
 </p>
 
 <p align="center">
