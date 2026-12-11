@@ -17,14 +17,19 @@ export const metadata: Metadata = {
   description: "Track and analyze email opens with pixel-level accuracy",
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('csl-theme');var root=document.documentElement;if(t==='light'){root.classList.remove('dark');}else{root.classList.add('dark');}}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${jetbrains.variable} dark`}>
-      <body className="min-h-screen antialiased">{children}</body>
+    <html lang="en" className={`${inter.variable} ${jetbrains.variable} dark`} suppressHydrationWarning>
+      <body className="min-h-screen antialiased csl-ambient-bg" suppressHydrationWarning>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        {children}
+      </body>
     </html>
   );
 }

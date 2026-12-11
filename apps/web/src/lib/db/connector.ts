@@ -1,4 +1,10 @@
 import { prisma } from './client';
+import { documentStorageService } from '../docs/storage';
+
+const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+const globalForRetention = globalThis as unknown as {
+  __cslLastDocPurgeAt?: number;
+};
 
 function normalizeIp(ip: string | null | undefined): string | null {
   if (!ip) return null;
@@ -6,41 +12,30 @@ function normalizeIp(ip: string | null | undefined): string | null {
   return normalized.startsWith('::ffff:') ? normalized.slice(7) : normalized;
 }
 
-function isLocalIp(ip: string | null): boolean {
-  const value = normalizeIp(ip);
-  if (!value) return false;
-  return value === '::1'
-    || value === 'localhost'
-    || value.startsWith('127.')
-    || value.startsWith('10.')
-    || value.startsWith('192.168.')
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(value)
-    || value.startsWith('fc')
-    || value.startsWith('fd')
-    || value.startsWith('fe80:');
-}
-
-function hideSenderViews<T extends { senderIp: string | null; createdAt: Date; views: { ipAddress: string | null; viewedAt: Date }[] }>(email: T): T {
+function hideSenderViews<T extends { senderIp: string | null; deliveryMode?: string | null; createdAt: Date; views: { ipAddress: string | null; viewedAt: Date }[] }>(email: T): T {
   const senderIp = normalizeIp(email.senderIp);
   if (!senderIp) return email;
-  const SUPPRESS_WINDOW_MS = 60_000;
+  const SUPPRESS_WINDOW_MS = email.deliveryMode === 'smtp' ? 5_000 : 60_000;
   return {
     ...email,
     views: email.views.filter((view) => {
       if (normalizeIp(view.ipAddress) !== senderIp) return true;
-      // Only suppress the view if it happened within 60 s of email creation
-      // (the compose-preview window). Real recipients who share the sender's IP
-      // will still be counted after that window.
+      // Only suppress the view if it happened within the compose/IMAP-cleanup window.
+      // Real recipients who share the sender's IP will still be counted after that window.
       const age = view.viewedAt.getTime() - email.createdAt.getTime();
       return age >= SUPPRESS_WINDOW_MS;
     }),
   };
 }
 
-export const dbConnector = {
+/**
+ * Repository class encapsulating PostgreSQL data access across emails,
+ * tracking logs, user settings, and 30-day document lifecycle management.
+ */
+export class DatabaseRepository {
   async createEmail(data: { userId: string; subject: string; recipient: string; sender: string; senderIp?: string | null }) {
     return prisma.email.create({ data });
-  },
+  }
 
   async createEmailWithRecipients(data: {
     userId: string;
@@ -50,7 +45,7 @@ export const dbConnector = {
     senderIp?: string | null;
     idempotencyKey?: string | null;
     deliveryMode?: string;
-    recipients: { address: string; type: 'to' | 'cc' | 'bcc' }[];
+    recipients: { address: string; type: 'to' | 'cc' | 'bcc'; trackingStatus?: 'TRACKED' | 'OPT_OUT' }[];
   }) {
     return prisma.email.create({
       data: {
@@ -62,19 +57,23 @@ export const dbConnector = {
         idempotencyKey: data.idempotencyKey ?? null,
         deliveryMode: data.deliveryMode ?? 'shared_pixel',
         recipients: {
-          create: data.recipients.map((r) => ({ address: r.address, type: r.type })),
+          create: data.recipients.map((r) => ({
+            address: r.address,
+            type: r.type,
+            trackingStatus: r.trackingStatus ?? 'TRACKED',
+          })),
         },
       },
       include: { recipients: { orderBy: { createdAt: 'asc' } } },
     });
-  },
+  }
 
   async findEmailByIdempotencyKey(userId: string, idempotencyKey: string) {
     return prisma.email.findFirst({
       where: { userId, idempotencyKey },
       include: { recipients: { orderBy: { createdAt: 'asc' } } },
     });
-  },
+  }
 
   async markRecipientSent(recipientId: string, messageId?: string | null) {
     return prisma.emailRecipient.update({
@@ -86,7 +85,7 @@ export const dbConnector = {
         deliveryError: null,
       },
     });
-  },
+  }
 
   async markRecipientFailed(recipientId: string, errorMessage: string) {
     return prisma.emailRecipient.update({
@@ -96,7 +95,7 @@ export const dbConnector = {
         deliveryError: errorMessage.slice(0, 500),
       },
     });
-  },
+  }
 
   async getEmailById(id: string) {
     return prisma.email.findUnique({
@@ -107,17 +106,18 @@ export const dbConnector = {
         clicks: { include: { recipient: { select: { address: true } } } },
       },
     });
-  },
+  }
 
   async getEmailRecipientById(id: string) {
     return prisma.emailRecipient.findUnique({
       where: { id },
       include: { email: true },
     });
-  },
+  }
 
-  /** Returns emails belonging to a specific user only. */
+  /** Returns emails belonging to a specific user only, triggering throttled doc expiry cleanup. */
   async getAllEmails(userId: string) {
+    void this.purgeExpiredDocuments().catch(() => {});
     const emails = await prisma.email.findMany({
       where: { userId },
       include: {
@@ -135,7 +135,7 @@ export const dbConnector = {
       orderBy: { createdAt: 'desc' },
     });
     return emails.map(hideSenderViews);
-  },
+  }
 
   /** Searches emails scoped to a specific user (prefers exact subject match). */
   async searchEmails(userId: string, subject: string) {
@@ -148,6 +148,13 @@ export const dbConnector = {
       clicks: {
         orderBy: { clickedAt: 'desc' as const },
         include: { recipient: { select: { address: true } } },
+      },
+      documents: {
+        orderBy: { createdAt: 'asc' as const },
+        include: {
+          links: true,
+          views: { orderBy: { viewedAt: 'desc' as const } },
+        },
       },
     };
 
@@ -174,23 +181,22 @@ export const dbConnector = {
     }
 
     return emails.map(hideSenderViews);
-  },
+  }
 
   async markViewAsSenderProxy(viewId: string) {
     return prisma.viewLog.update({
       where: { id: viewId },
       data: { browser: 'Sender proxy', os: 'Proxy', device: 'Image proxy' },
     });
-  },
+  }
 
   /** Returns email statuses scoped to a specific user. */
   async getEmailStatuses(userId: string) {
-    // Fetch views so we can apply the same sender-suppression logic as
-    // getAllEmails, rather than using _count which counts raw DB rows.
     const emails = await prisma.email.findMany({
       where: { userId },
       select: {
         subject: true,
+        deliveryMode: true,
         createdAt: true,
         senderIp: true,
         views: { select: { ipAddress: true, viewedAt: true } },
@@ -201,7 +207,7 @@ export const dbConnector = {
       const filtered = hideSenderViews(e);
       return { subject: e.subject, _count: { views: filtered.views.length } };
     });
-  },
+  }
 
   async logEmailView(
     emailId: string,
@@ -220,7 +226,7 @@ export const dbConnector = {
     return prisma.viewLog.create({
       data: { emailId, ...data },
     });
-  },
+  }
 
   async logEmailClick(
     emailId: string,
@@ -237,7 +243,7 @@ export const dbConnector = {
     return prisma.clickLog.create({
       data: { emailId, ...data },
     });
-  },
+  }
 
   async deleteRecentViews(emailId: string, since: Date) {
     return prisma.viewLog.deleteMany({
@@ -246,21 +252,71 @@ export const dbConnector = {
         viewedAt: { gte: since },
       },
     });
-  },
+  }
+
+  /** Queries recent opens, doc views/downloads, and link clicks since `since` for sender notifications. */
+  async getRecentActivityForUser(userId: string, since: Date) {
+    const [views, docViews, clicks] = await Promise.all([
+      prisma.viewLog.findMany({
+        where: {
+          viewedAt: { gt: since },
+          email: { userId },
+        },
+        include: {
+          email: { select: { id: true, subject: true, recipient: true, senderIp: true, deliveryMode: true, createdAt: true } },
+          recipient: { select: { address: true } },
+        },
+        orderBy: { viewedAt: 'asc' },
+        take: 25,
+      }),
+      prisma.documentView.findMany({
+        where: {
+          OR: [{ viewedAt: { gt: since } }, { downloadedAt: { gt: since } }],
+          document: { userId },
+        },
+        include: {
+          document: { select: { filename: true } },
+          link: {
+            select: {
+              emailId: true,
+              recipientAddress: true,
+              email: { select: { id: true, subject: true, recipient: true } },
+            },
+          },
+        },
+        orderBy: { viewedAt: 'asc' },
+        take: 25,
+      }),
+      prisma.clickLog.findMany({
+        where: {
+          clickedAt: { gt: since },
+          email: { userId },
+        },
+        include: {
+          email: { select: { id: true, subject: true, recipient: true } },
+          recipient: { select: { address: true } },
+        },
+        orderBy: { clickedAt: 'asc' },
+        take: 25,
+      }),
+    ]);
+
+    return { views, docViews, clicks };
+  }
 
   // --- Users & sessions ---
 
   async createUser(data: { username: string; passwordHash: string; apiToken: string }) {
     return prisma.user.create({ data });
-  },
+  }
 
   async getUserByUsername(username: string) {
     return prisma.user.findUnique({ where: { username } });
-  },
+  }
 
   async getUserById(id: string) {
     return prisma.user.findUnique({ where: { id } });
-  },
+  }
 
   async findOrCreateGoogleUser(data: {
     googleSub: string;
@@ -322,32 +378,32 @@ export const dbConnector = {
         apiToken: data.apiToken,
       },
     });
-  },
+  }
 
   async getUserByApiToken(apiToken: string) {
     return prisma.user.findUnique({ where: { apiToken } });
-  },
+  }
 
   async getDefaultUser() {
     return prisma.user.findFirst({
       orderBy: { createdAt: 'asc' },
       select: { id: true, username: true },
     });
-  },
+  }
 
   async getUserSmtpConfig(userId: string) {
     return prisma.user.findUnique({
       where: { id: userId },
       select: { smtpUser: true, smtpPassEnc: true },
     });
-  },
+  }
 
   async getUserGmailOAuthConfig(userId: string) {
     return prisma.user.findUnique({
       where: { id: userId },
       select: { email: true, name: true, googleRefreshTokenEnc: true, googleScope: true },
     });
-  },
+  }
 
   async clearUserGmailOAuthTokens(userId: string) {
     return prisma.user.update({
@@ -355,7 +411,7 @@ export const dbConnector = {
       data: { googleRefreshTokenEnc: null, googleScope: null },
       select: { id: true },
     });
-  },
+  }
 
   async updateUserSmtpConfig(userId: string, smtpUser: string, smtpPassEnc: string) {
     return prisma.user.update({
@@ -363,7 +419,7 @@ export const dbConnector = {
       data: { smtpUser, smtpPassEnc },
       select: { smtpUser: true },
     });
-  },
+  }
 
   async clearUserSmtpConfig(userId: string) {
     return prisma.user.update({
@@ -371,24 +427,24 @@ export const dbConnector = {
       data: { smtpUser: null, smtpPassEnc: null },
       select: { smtpUser: true },
     });
-  },
+  }
 
   async createSession(data: { token: string; userId: string; expiresAt: Date }) {
     return prisma.session.create({ data });
-  },
+  }
 
   async getSessionWithUser(token: string) {
     return prisma.session.findUnique({
       where: { token },
       include: { user: true },
     });
-  },
+  }
 
   async deleteSession(token: string) {
     return prisma.session.deleteMany({ where: { token } });
-  },
+  }
 
-  // --- Tracked documents ---
+  // --- Tracked documents & 30-day retention ---
 
   async createDocument(data: {
     id: string;
@@ -398,14 +454,44 @@ export const dbConnector = {
     sizeBytes: number;
     storagePath: string;
   }) {
+    void this.purgeExpiredDocuments().catch(() => {});
     return prisma.document.create({ data });
-  },
+  }
+
+  async deleteDocumentById(docId: string) {
+    return prisma.document.deleteMany({ where: { id: docId } });
+  }
+
+  async purgeExpiredDocuments(force = false): Promise<number> {
+    const nowMs = Date.now();
+    const lastSweep = globalForRetention.__cslLastDocPurgeAt ?? 0;
+    if (!force && nowMs - lastSweep < RETENTION_SWEEP_INTERVAL_MS) {
+      return 0;
+    }
+    globalForRetention.__cslLastDocPurgeAt = nowMs;
+
+    const cutoff = documentStorageService.getCutoffDate(new Date(nowMs));
+    const expired = await prisma.document.findMany({
+      where: { createdAt: { lt: cutoff } },
+      select: { id: true, storagePath: true },
+    });
+    if (expired.length === 0) return 0;
+
+    await Promise.all(
+      expired.map((doc) => documentStorageService.deleteFile(doc.storagePath, doc.id)),
+    );
+    const result = await prisma.document.deleteMany({
+      where: { id: { in: expired.map((d) => d.id) } },
+    });
+    return result.count;
+  }
 
   async attachDocumentsAndCreateLinks(params: {
     userId: string;
     emailId: string;
     documentIds: string[];
-    recipients: { id: string; address: string }[];
+    recipients: { id: string; address: string; trackingStatus?: string }[];
+    trackingDisabled?: boolean;
   }) {
     if (params.documentIds.length === 0) return [];
     const docs = await prisma.document.findMany({
@@ -446,6 +532,7 @@ export const dbConnector = {
               emailId: params.emailId,
               recipientId: null,
               recipientAddress: null,
+              trackingDisabled: Boolean(params.trackingDisabled),
             },
           }));
         createdLinks.push({
@@ -458,6 +545,7 @@ export const dbConnector = {
         });
       } else {
         for (const rec of params.recipients) {
+          const recDisabled = Boolean(params.trackingDisabled) || rec.trackingStatus === 'OPT_OUT';
           const link = await prisma.documentLink.upsert({
             where: {
               documentId_recipientId: {
@@ -470,10 +558,12 @@ export const dbConnector = {
               emailId: params.emailId,
               recipientId: rec.id,
               recipientAddress: rec.address,
+              trackingDisabled: recDisabled,
             },
             update: {
               emailId: params.emailId,
               recipientAddress: rec.address,
+              trackingDisabled: recDisabled,
             },
           });
           createdLinks.push({
@@ -489,7 +579,7 @@ export const dbConnector = {
     }
 
     return createdLinks;
-  },
+  }
 
   async getDocumentLinkByToken(token: string) {
     return prisma.documentLink.findUnique({
@@ -506,10 +596,10 @@ export const dbConnector = {
             createdAt: true,
           },
         },
-        recipient: { select: { id: true, address: true } },
+        recipient: { select: { id: true, address: true, trackingStatus: true } },
       },
     });
-  },
+  }
 
   async logDocumentView(data: {
     documentId: string;
@@ -533,20 +623,41 @@ export const dbConnector = {
         device: data.device,
       },
     });
-  },
+  }
 
-  async updateDocumentViewDuration(viewId: string, linkId: string, durationSeconds: number) {
+  async updateDocumentViewDuration(
+    viewId: string,
+    linkId: string,
+    durationSeconds: number,
+    pageProgress?: { viewedPages?: number[]; totalPages?: number },
+  ) {
     const existing = await prisma.documentView.findFirst({
       where: { id: viewId, linkId },
-      select: { id: true, durationSeconds: true },
+      select: { id: true, durationSeconds: true, totalPages: true, viewedPages: true },
     });
     if (!existing) return null;
     const bounded = Math.max(existing.durationSeconds, Math.min(Math.round(durationSeconds), 86_400));
+    const nextTotalPages = Math.max(
+      existing.totalPages ?? 0,
+      Math.min(Math.max(0, Math.round(pageProgress?.totalPages ?? 0)), 10_000),
+    );
+    const mergedPageSet = new Set<number>(existing.viewedPages ?? []);
+    for (const p of pageProgress?.viewedPages ?? []) {
+      if (Number.isInteger(p) && p >= 1 && (nextTotalPages === 0 || p <= nextTotalPages)) {
+        mergedPageSet.add(p);
+      }
+    }
+    const mergedPages = Array.from(mergedPageSet).sort((a, b) => a - b);
     return prisma.documentView.update({
       where: { id: existing.id },
-      data: { durationSeconds: bounded },
+      data: {
+        durationSeconds: bounded,
+        totalPages: nextTotalPages,
+        viewedPages: mergedPages,
+        pagesViewedCount: mergedPages.length,
+      },
     });
-  },
+  }
 
   async markDocumentDownloaded(params: {
     linkId: string;
@@ -602,5 +713,7 @@ export const dbConnector = {
         device: params.device,
       },
     });
-  },
-};
+  }
+}
+
+export const dbConnector = new DatabaseRepository();

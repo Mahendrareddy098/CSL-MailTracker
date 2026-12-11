@@ -22,12 +22,14 @@ export async function getDashboardData(): Promise<Email[]> {
         address: r.address,
         type: r.type,
         deliveryStatus: r.deliveryStatus,
+        trackingStatus: r.trackingStatus,
         sentAt: r.sentAt,
         deliveryError: r.deliveryError,
       })),
       views: views.map((v) => {
         const normViewIp = normalizeIp(v.ipAddress);
         const ageMs = new Date(v.viewedAt).getTime() - new Date(createdAt).getTime();
+        const selfOpenWindowMs = deliveryMode === 'smtp' ? 5_000 : 60_000;
         const isFirstOrSingleRecipient =
           !recipients || recipients.length <= 1 || !v.recipientId || v.recipientId === recipients[0]?.id;
         return {
@@ -45,7 +47,7 @@ export async function getDashboardData(): Promise<Email[]> {
             normSenderIp &&
               normViewIp &&
               normSenderIp === normViewIp &&
-              ageMs < 60_000 &&
+              ageMs < selfOpenWindowMs &&
               isFirstOrSingleRecipient,
           ),
           recipientId: v.recipientId,
@@ -80,6 +82,9 @@ export async function getDashboardData(): Promise<Email[]> {
           recipientId: dv.recipientId,
           viewedAt: dv.viewedAt,
           durationSeconds: dv.durationSeconds,
+          pagesViewedCount: dv.pagesViewedCount,
+          totalPages: dv.totalPages,
+          viewedPages: dv.viewedPages,
           downloaded: dv.downloaded,
           downloadedAt: dv.downloadedAt,
           ipAddress: dv.ipAddress,

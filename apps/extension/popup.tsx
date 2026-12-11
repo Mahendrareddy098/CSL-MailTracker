@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from "react"
 import {
   getTrackingEnabled, setTrackingEnabled, initStorageListener,
+  getNotificationsEnabled, setNotificationsEnabled,
   getApiConfig, setHost, setSession, clearSession, normalizeHost,
 } from "./lib/storage"
-import { login, register, loginWithGoogle, getAuthenticatedDashboardUrl, fetchAccountStatus } from "./lib/auth"
+import { loginWithGoogle, getAuthenticatedDashboardUrl, fetchAccountStatus } from "./lib/auth"
 
 function originPattern(host: string): string | null {
   try {
@@ -48,6 +49,7 @@ function IndexPopup() {
   // tracking toggle
   const [enabled, setEnabled] = useState<boolean>(false)
   const [toggling, setToggling] = useState(false)
+  const [notifyEnabled, setNotifyEnabled] = useState<boolean>(true)
   const [openingDashboard, setOpeningDashboard] = useState(false)
   const [groupSendStatus, setGroupSendStatus] = useState<{
     checked: boolean
@@ -55,12 +57,9 @@ function IndexPopup() {
     smtpConfigured: boolean
   }>({ checked: false, gmailSendEnabled: false, smtpConfigured: false })
 
-  // onboarding form
-  const [mode, setMode] = useState<"login" | "register">("login")
-  const [showPasswordLogin, setShowPasswordLogin] = useState(false)
+  // Google authentication
   const [host, setHostInput] = useState("")
-  const [formUser, setFormUser] = useState("")
-  const [formPass, setFormPass] = useState("")
+
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const authLockRef = useRef(false)
@@ -79,8 +78,9 @@ function IndexPopup() {
       }
     }
     chrome.storage.onChanged.addListener(onStorageSync)
-    Promise.all([getTrackingEnabled(), getApiConfig()]).then(([savedEnabled, cfg]) => {
+    Promise.all([getTrackingEnabled(), getNotificationsEnabled(), getApiConfig()]).then(([savedEnabled, savedNotify, cfg]) => {
       setEnabled(savedEnabled)
+      setNotifyEnabled(savedNotify)
       setHostInput(cfg.host)
       setUsername(cfg.username)
       setToken(cfg.token)
@@ -112,6 +112,16 @@ function IndexPopup() {
       setEnabled(prev)
     } finally {
       setToggling(false)
+    }
+  }
+
+  const toggleNotifications = async () => {
+    const next = !notifyEnabled
+    setNotifyEnabled(next)
+    try {
+      await setNotificationsEnabled(next)
+    } catch {
+      setNotifyEnabled(!next)
     }
   }
 
@@ -165,51 +175,11 @@ function IndexPopup() {
     }
   }
 
-  const submit = async () => {
-    if (authLockRef.current || busy) return
-    authLockRef.current = true
-    setBusy(true)
-    setError("")
-    try {
-      const cleanHost = normalizeHost(host)
-      const pattern = originPattern(cleanHost)
-      if (!pattern) {
-        setError("Enter a valid server URL, e.g. https://track.example.com")
-        return
-      }
-      const granted = await chrome.permissions.request({ origins: [pattern] })
-      if (!granted) {
-        setError("Permission for this host was denied")
-        return
-      }
-      await setHost(cleanHost)
-      const result: import("./lib/auth").AuthResult = mode === "login"
-        ? await login(cleanHost, formUser, formPass)
-        : await register(cleanHost, formUser, formPass)
-      if (result.ok === false) {
-        setError(result.error)
-        return
-      }
-      const { token: newToken, username: loggedInUser } = result
-      await setSession(newToken, loggedInUser)
-      setToken(newToken)
-      setUsername(loggedInUser)
-      setConnected(true)
-      setFormPass("")
-    } catch (err) {
-      setError(String(err))
-    } finally {
-      authLockRef.current = false
-      setBusy(false)
-    }
-  }
-
   const signOut = async () => {
     await clearSession()
     setConnected(false)
     setToken("")
     setUsername("")
-    setFormPass("")
     setGroupSendStatus({ checked: false, gmailSendEnabled: false, smtpConfigured: false })
   }
 
@@ -247,6 +217,32 @@ function IndexPopup() {
               style={{ width: 44, height: 24, borderRadius: 12, border: 'none', cursor: toggling ? 'default' : 'pointer', background: enabled ? '#10b981' : '#d1d5db', position: 'relative', transition: 'background 0.2s' }}
             >
               <div style={{ width: 18, height: 18, borderRadius: 9, background: '#fff', position: 'absolute', top: 3, left: enabled ? 23 : 3, transition: 'left 0.2s', boxShadow: '0 1px 3px rgba(0,0,0,0.15)' }} />
+            </button>
+          </div>
+
+          <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', background: '#f9fafb', borderRadius: 8, border: '1px solid #e5e7eb' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 500 }}>Browser alerts</span>
+                <span style={{
+                  fontSize: 10, fontWeight: 600, padding: '1px 6px', borderRadius: 999,
+                  background: notifyEnabled ? '#e0e7ff' : '#f3f4f6',
+                  color: notifyEnabled ? '#4338ca' : '#6b7280',
+                }}>
+                  {notifyEnabled ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <div style={{ fontSize: 10, color: '#6b7280', marginTop: 2 }}>
+                Desktop popup on opens &amp; docs
+              </div>
+            </div>
+            <button
+              onClick={toggleNotifications}
+              aria-pressed={notifyEnabled}
+              aria-label="Browser alerts"
+              style={{ width: 40, height: 22, borderRadius: 11, border: 'none', cursor: 'pointer', background: notifyEnabled ? '#6366f1' : '#d1d5db', position: 'relative', transition: 'background 0.2s' }}
+            >
+              <div style={{ width: 16, height: 16, borderRadius: 8, background: '#fff', position: 'absolute', top: 3, left: notifyEnabled ? 21 : 3, transition: 'left 0.2s', boxShadow: '0 1px 3px rgba(0,0,0,0.15)' }} />
             </button>
           </div>
 
@@ -301,7 +297,14 @@ function IndexPopup() {
         <div style={PANEL}>
           <label style={LABEL}>
             Server URL
-            <input style={INPUT} value={host} disabled={busy} onChange={(e) => setHostInput(e.target.value)} placeholder="https://track.example.com" autoComplete="off" />
+            <input
+              style={INPUT}
+              value={host}
+              disabled={busy}
+              onChange={(e) => setHostInput(e.target.value)}
+              placeholder="https://track.example.com"
+              autoComplete="off"
+            />
           </label>
 
           <button
@@ -309,73 +312,40 @@ function IndexPopup() {
             disabled={busy}
             aria-busy={busy}
             style={{
-              marginTop: 12, width: '100%', padding: '9px 10px', fontSize: 12, fontWeight: 600,
-              color: '#1f2937', background: '#fff', border: '1px solid #d1d5db', borderRadius: 6,
-              cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.6 : 1,
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+              marginTop: 12,
+              width: '100%',
+              padding: '9px 10px',
+              fontSize: 12,
+              fontWeight: 600,
+              color: '#1f2937',
+              background: '#fff',
+              border: '1px solid #d1d5db',
+              borderRadius: 6,
+              cursor: busy ? 'not-allowed' : 'pointer',
+              opacity: busy ? 0.6 : 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
               boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
             }}
           >
             {GOOGLE_SVG}
-            {busy ? "Signing in with Google…" : "Continue with Google"}
+            {busy ? 'Signing in with Google…' : 'Continue with Google'}
           </button>
 
-          <button
-            onClick={() => { if (!busy) { setShowPasswordLogin((v) => !v); setError("") } }}
-            disabled={busy}
-            style={{ marginTop: 10, width: '100%', padding: 0, fontSize: 11, color: '#6b7280', background: 'transparent', border: 'none', cursor: busy ? 'not-allowed' : 'pointer', textDecoration: 'underline', opacity: busy ? 0.6 : 1 }}
-          >
-            {showPasswordLogin ? "Hide username & password" : "Use server username & password"}
-          </button>
-
-          {showPasswordLogin && (
-            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid #e5e7eb' }}>
-              <div style={{ display: 'flex', gap: 4, marginBottom: 10, background: '#eef0f3', borderRadius: 6, padding: 3 }}>
-                {(["login", "register"] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => { setMode(m); setError("") }}
-                    style={{
-                      flex: 1, padding: '6px 0', fontSize: 12, fontWeight: 600, borderRadius: 4, border: 'none', cursor: 'pointer',
-                      background: mode === m ? '#fff' : 'transparent', color: mode === m ? '#111827' : '#6b7280',
-                      boxShadow: mode === m ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                    }}
-                  >
-                    {m === "login" ? "Log in" : "Sign up"}
-                  </button>
-                ))}
-              </div>
-
-              <div>
-                <label style={LABEL}>
-                  Username
-                  <input style={INPUT} value={formUser} onChange={(e) => setFormUser(e.target.value)} autoComplete="off" />
-                </label>
-              </div>
-              <div style={{ marginTop: 10 }}>
-                <label style={LABEL}>
-                  Password
-                  <input style={INPUT} type="password" value={formPass} onChange={(e) => setFormPass(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') submit() }} autoComplete="off" />
-                </label>
-              </div>
-
-              <button
-                onClick={submit}
-                disabled={busy}
-                style={{ marginTop: 12, width: '100%', padding: '9px 0', fontSize: 12, fontWeight: 600, color: '#fff', background: '#6366f1', border: 'none', borderRadius: 6, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.7 : 1 }}
-              >
-                {busy ? "Please wait…" : mode === "login" ? "Log in & connect" : "Create account & connect"}
-              </button>
+          {error && (
+            <div style={{ marginTop: 8, fontSize: 11, color: '#ef4444' }}>
+              {error}
             </div>
           )}
 
-          {error && <div style={{ marginTop: 8, fontSize: 11, color: '#ef4444' }}>{error}</div>}
           <div style={{ marginTop: 10, fontSize: 10, color: '#9ca3af', textAlign: 'center' }}>
-            Verify your Gmail account to start tracking.
+            Sign in with Google to start tracking your emails.
           </div>
         </div>
       )}
+
     </div>
   )
 }

@@ -1,8 +1,15 @@
 import type { PlasmoCSConfig } from 'plasmo';
 import { getTrackingEnabled, getTrackingEnabledSync, setTrackingEnabled, initStorageListener, loadInitialState, getApiConfigSync, isExtensionContextValid } from './lib/storage';
-import { registerEmailDetailed, getPixelUrl, sendGroupEmail } from './lib/api';
+import {
+  registerEmailDetailed,
+  getPixelUrl,
+  sendGroupEmail,
+  uploadDocument,
+  type UploadedDocument,
+  type RegisterEmailResponseData,
+} from './lib/api';
 import type { GroupAttachmentPayload } from './lib/messages';
-import { getComposeWindows, getComposeBody, getComposeToolbar, normalizeComposeBodyDom, getSubject, getRecipient, getRecipientsByField, getEffectiveRecipientsByField, rememberExpandedRecipients, getComposeAttachmentChips, isAttachmentUploadInProgress, getDiscardDraftButton, getSender, getSendButton, getOpenEmailSubject, isInEmailView, isSenderViewingOpenEmail } from './lib/gmail';
+import { getComposeWindows, getComposeBody, getComposeToolbar, normalizeComposeBodyDom, getSubject, getRecipient, getRecipientsByField, getEffectiveRecipientsByField, rememberExpandedRecipients, getComposeAttachmentChips, isAttachmentUploadInProgress, getComposeAttachButton, getDiscardDraftButton, getSender, getSendButton, getOpenEmailSubject, isInEmailView, isSenderViewingOpenEmail } from './lib/gmail';
 import { renderSidebar, removeSidebar } from './lib/sidebar';
 import { processListIcons, invalidateListIconCache } from './lib/listIcons';
 
@@ -71,6 +78,7 @@ async function injectPixelBeforeSend(
   composeWindow: Element,
   snapshotRecipient?: string,
   customSuccessToast?: { text: string; type: 'info' | 'success' },
+  documentIds?: string[],
 ): Promise<boolean> {
   if (!(await getTrackingEnabled())) return true;
   if (!isExtensionContextValid()) return false;
@@ -87,7 +95,7 @@ async function injectPixelBeforeSend(
   const sender = getSender();
   console.log('[CSL] Send intercepted -- subject:', subject, '| recipient:', recipient, '| sender:', sender.slice(0, 20));
 
-  const reg = await registerEmailDetailed(subject, recipient, sender);
+  const reg = await registerEmailDetailed(subject, recipient, sender, documentIds);
   if (!reg.ok) {
     const errText = 'error' in reg ? reg.error : 'Registration failed';
     console.error('[CSL] Email registration failed -- pixel not inserted:', errText);
@@ -99,22 +107,37 @@ async function injectPixelBeforeSend(
   }
 
   const emails = Array.isArray(reg.data) ? reg.data : [reg.data];
-  const primaryId = emails[0].id;
-  normalizeComposeBodyDom(body);
-  rewriteLinks(body, primaryId);
+  const primaryEmail = emails[0];
+  const primaryId = primaryEmail.id;
+  const trackingAllowed = primaryEmail.trackingAllowed !== false && Boolean(primaryId);
 
-  for (const email of emails) {
-    const img = document.createElement('img');
-    img.src = getPixelUrl(email.id);
-    img.width = 1;
-    img.height = 1;
-    img.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;opacity:0.01;pointer-events:none;';
-    body.appendChild(img);
-    console.log('[CSL] Pixel inserted:', img.src);
+  normalizeComposeBodyDom(body);
+  applyRegisteredDocLinksToBody(body, emails, getApiConfigSync().host);
+  appendPreferenceFooterToDom(body, primaryEmail.preferenceUrl);
+
+  if (trackingAllowed && primaryId) {
+    rewriteLinks(body, primaryId);
+
+    for (const email of emails) {
+      if (!email.id || email.trackingAllowed === false) continue;
+      const img = document.createElement('img');
+      img.src = getPixelUrl(email.id);
+      img.width = 2;
+      img.height = 2;
+      img.style.cssText = 'display:block;width:2px;height:2px;border:0;outline:none;';
+      body.appendChild(img);
+      console.log('[CSL] Pixel inserted:', img.src);
+    }
+  } else {
+    console.log('[CSL] Tracking skipped — recipient opted out globally.');
   }
+
+  composeDocsMap.delete(composeWindow);
   showToast(
-    customSuccessToast?.text ?? 'CSL - MailTracker: Email tracked & pixel attached.',
-    customSuccessToast?.type ?? 'success',
+    trackingAllowed
+      ? (customSuccessToast?.text ?? 'CSL - MailTracker: Email tracked & pixel attached.')
+      : 'CSL - MailTracker: Recipient opted out — sent without tracking.',
+    trackingAllowed ? (customSuccessToast?.type ?? 'success') : 'info',
   );
   invalidateListIconCache();
   setTimeout(() => runSafe('processListIcons', processListIcons), 500);
@@ -175,7 +198,8 @@ function linkifyPlainTextUrlsInDom(body: Element) {
  * mailto, and anchors.
  */
 function rewriteLinks(body: Element, emailId: string) {
-  const { host } = getApiConfigSync();
+  const { host: rawHost } = getApiConfigSync();
+  const host = rawHost.replace(/\/+$/, '');
   linkifyPlainTextUrlsInDom(body);
 
   // Standard anchors — catches plain URLs, Drive/Docs pasted links, and
@@ -184,7 +208,13 @@ function rewriteLinks(body: Element, emailId: string) {
   for (const link of Array.from(links)) {
     const original = link.getAttribute('href') || '';
     if (!original || original.startsWith('mailto:') || original.startsWith('#')) continue;
-    if (original.includes('/api/track/click/') || original.startsWith(`${host}/d/`)) continue;
+    if (
+      original.includes('/api/track/click/') ||
+      original.startsWith(`${host}/d/`) ||
+      original.includes('/tracking-preferences')
+    ) {
+      continue;
+    }
     try {
       new URL(original);
       link.setAttribute(
@@ -248,7 +278,7 @@ function attachDocumentClickListener(body: Element, emailId: string) {
     // Fire-and-forget: do NOT preventDefault, do NOT stopPropagation.
     // The original Gmail handler must run so the attachment opens normally.
     const trackUrl = `${host}/api/track/click/${emailId}?url=${encodeURIComponent(targetUrl)}`;
-    fetch(trackUrl, { method: 'GET', keepalive: true }).catch(() => {});
+    fetch(trackUrl, { method: 'GET', keepalive: true }).catch(() => { });
     console.log('[CSL] Document chip click tracked:', targetUrl.slice(0, 60));
   }, true /* capture phase — before Gmail's own handler */);
 }
@@ -267,12 +297,427 @@ const KEY_HOOK_ATTR = 'data-csl-mailsuite-keyhook';
 const GROUP_INFLIGHT_ATTR = 'data-csl-group-inflight';
 const SEND_KEY_ATTR = 'data-csl-send-key';
 const MAX_SMTP_ATTACHMENT_BYTES = 12 * 1024 * 1024;
+const MAX_TRACKED_DOC_BYTES = 15 * 1024 * 1024;
+const ATTACH_HOOK_ATTR = 'data-csl-attach-hook';
+const ATTACH_BYPASS_ATTR = 'data-csl-attach-bypass';
+const ATTACH_MENU_ID = 'csl-mailsuite-attach-menu';
+const DOC_CARD_ATTR = 'data-csl-doc-card';
+const DOC_ID_ATTR = 'data-csl-doc-id';
+const DOC_INPUT_ATTR = 'data-csl-doc-input';
 
 type CapturedAttachment = GroupAttachmentPayload & { size: number };
 
 const composeFilesMap = new WeakMap<Element, CapturedAttachment[]>();
+const composeDocsMap = new WeakMap<Element, UploadedDocument[]>();
 const pendingFileReads = new Set<Promise<void>>();
+const pendingDocUploads = new Set<Promise<void>>();
 let lastActiveComposeWindow: Element | null = null;
+
+function formatDocSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`;
+}
+
+function createComposeDocCardElement(doc: UploadedDocument, rawHost: string): HTMLElement {
+  const host = rawHost.replace(/\/+$/, '');
+  const wrapper = document.createElement('div');
+  wrapper.setAttribute(DOC_CARD_ATTR, 'true');
+  wrapper.setAttribute(DOC_ID_ATTR, doc.id);
+  wrapper.setAttribute('contenteditable', 'false');
+  wrapper.style.cssText = 'margin:10px 0 6px 0;';
+
+  const anchor = document.createElement('a');
+  anchor.href = `${host}/d/${doc.id}?pending=1`;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.cssText =
+    'display:inline-block;padding:10px 14px;border:1px solid #dadce0;border-radius:8px;background:#f8f9fa;color:#1a73e8;text-decoration:none;font-family:Roboto,Arial,sans-serif;font-size:13px;font-weight:500;';
+
+  anchor.appendChild(document.createTextNode(`\u{1F4C4} ${doc.filename} `));
+
+  const meta = document.createElement('span');
+  meta.style.cssText = 'color:#5f6368;font-weight:400;font-size:12px;';
+  meta.textContent = `(${formatDocSize(doc.sizeBytes)} \u00B7 View document)`;
+  anchor.appendChild(meta);
+
+  wrapper.appendChild(anchor);
+  return wrapper;
+}
+
+const PREF_FOOTER_ATTR = 'data-csl-pref-footer';
+
+function appendPreferenceFooterToDom(body: Element, preferenceUrl?: string | null): void {
+  if (!preferenceUrl) return;
+  if (
+    body.querySelector(`[${PREF_FOOTER_ATTR}]`) ||
+    body.querySelector('a[href*="/tracking-preferences"]')
+  ) {
+    return;
+  }
+  const container = document.createElement('div');
+  container.setAttribute(PREF_FOOTER_ATTR, 'true');
+  container.style.cssText =
+    'margin-top:20px;padding-top:10px;border-top:1px solid #e5e7eb;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#6b7280;';
+
+  const line = document.createElement('p');
+  line.style.cssText = 'margin:0;color:#6b7280;';
+  line.appendChild(document.createTextNode('Sender notified with CSL Eyes - '));
+
+  const link = document.createElement('a');
+  link.href = preferenceUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.style.cssText = 'color:#2563eb;text-decoration:underline;';
+  link.textContent = 'Manage Preferences';
+  line.appendChild(link);
+  container.appendChild(line);
+
+  body.appendChild(container);
+}
+
+function insertDocCardIntoComposeBody(body: Element, cardEl: HTMLElement): void {
+  const sigEl = body.querySelector('.gmail_signature_prefix, .gmail_signature, [data-smartmail="gmail_signature"]');
+  if (sigEl && sigEl.parentElement) {
+    sigEl.parentElement.insertBefore(cardEl, sigEl);
+  } else {
+    body.appendChild(cardEl);
+  }
+  if (!cardEl.nextSibling) {
+    const spacer = document.createElement('div');
+    spacer.appendChild(document.createElement('br'));
+    cardEl.parentElement?.insertBefore(spacer, cardEl.nextSibling);
+  }
+}
+
+function getActiveDocumentIdsInCompose(composeWindow: Element, body: Element | null): string[] {
+  const docs = composeDocsMap.get(composeWindow) ?? [];
+  if (docs.length === 0) return [];
+  const activeIds: string[] = [];
+  const seen = new Set<string>();
+  for (const doc of docs) {
+    if (seen.has(doc.id)) continue;
+    const presentInBody = body
+      ? Boolean(
+        body.querySelector(`[${DOC_ID_ATTR}="${doc.id}"]`) ||
+        body.querySelector(`a[href*="/d/${doc.id}"]`),
+      )
+      : true;
+    if (presentInBody) {
+      seen.add(doc.id);
+      activeIds.push(doc.id);
+    }
+  }
+  return activeIds;
+}
+
+function applyRegisteredDocLinksToBody(
+  body: Element,
+  emails: RegisterEmailResponseData[],
+  rawHost: string,
+): void {
+  const host = rawHost.replace(/\/+$/, '');
+  const docLinks = emails.flatMap((e) => e.documentLinks ?? []);
+  if (docLinks.length === 0) return;
+
+  for (const link of docLinks) {
+    const cardWrapper = body.querySelector<HTMLElement>(`[${DOC_ID_ATTR}="${link.documentId}"]`);
+    const anchor =
+      cardWrapper?.querySelector<HTMLAnchorElement>('a[href]') ??
+      body.querySelector<HTMLAnchorElement>(`a[href*="/d/${link.documentId}"]`);
+
+    if (anchor) {
+      anchor.href = link.url;
+      anchor.removeAttribute('data-saferedirecturl');
+      if (cardWrapper) {
+        cardWrapper.removeAttribute('contenteditable');
+      }
+      continue;
+    }
+
+    const fallbackCard = createComposeDocCardElement(
+      {
+        id: link.documentId,
+        filename: link.filename,
+        contentType: 'application/octet-stream',
+        sizeBytes: link.sizeBytes,
+      },
+      host,
+    );
+    fallbackCard.removeAttribute('contenteditable');
+    const fallbackAnchor = fallbackCard.querySelector<HTMLAnchorElement>('a[href]');
+    if (fallbackAnchor) fallbackAnchor.href = link.url;
+    insertDocCardIntoComposeBody(body, fallbackCard);
+  }
+}
+
+let attachMenuDismissCleanup: (() => void) | null = null;
+
+function closeAttachMenu() {
+  document.getElementById(ATTACH_MENU_ID)?.remove();
+  if (attachMenuDismissCleanup) {
+    attachMenuDismissCleanup();
+    attachMenuDismissCleanup = null;
+  }
+}
+
+function triggerNativeGmailAttach(attachBtn: HTMLElement) {
+  attachBtn.setAttribute(ATTACH_BYPASS_ATTR, 'true');
+  try {
+    attachBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    attachBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    attachBtn.click();
+  } finally {
+    attachBtn.removeAttribute(ATTACH_BYPASS_ATTR);
+  }
+}
+
+function handleAddTrackedDocuments(composeWindow: Element) {
+  if (!isExtensionContextValid()) {
+    showToast('CSL - MailTracker was updated — refresh this Gmail tab (Ctrl+R) before attaching.', 'error');
+    return;
+  }
+  const cfg = getApiConfigSync();
+  if (!cfg.token) {
+    showToast('Sign in from the CSL - MailTracker popup before attaching tracked documents.', 'error');
+    return;
+  }
+
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.setAttribute(DOC_INPUT_ATTR, 'true');
+  input.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none;';
+  document.body.appendChild(input);
+
+  const cleanupInput = () => {
+    input.remove();
+  };
+
+  input.addEventListener(
+    'change',
+    () => {
+      const files = input.files ? Array.from(input.files) : [];
+      cleanupInput();
+      if (files.length === 0) return;
+
+      for (const file of files) {
+        if (file.size <= 0) {
+          showToast(`"${file.name}" is empty and cannot be tracked.`, 'error');
+          continue;
+        }
+        if (file.size > MAX_TRACKED_DOC_BYTES) {
+          showToast(`"${file.name}" exceeds the 15 MB tracked document limit.`, 'error');
+          continue;
+        }
+
+        showToast(`Uploading "${file.name}" for document tracking...`, 'info');
+        const uploadTask = file
+          .arrayBuffer()
+          .then(async (buf) => {
+            const uploaded = await uploadDocument({
+              filename: file.name || 'document',
+              contentType: file.type || 'application/octet-stream',
+              contentBase64: arrayBufferToBase64(buf),
+            });
+            if (!uploaded) {
+              showToast(`Could not upload "${file.name}" for tracking. Check your connection or sign in again.`, 'error');
+              return;
+            }
+            const list = composeDocsMap.get(composeWindow) ?? [];
+            list.push(uploaded);
+            composeDocsMap.set(composeWindow, list);
+
+            const body = getComposeBody(composeWindow);
+            if (body) {
+              const latestHost = getApiConfigSync().host || cfg.host;
+              const card = createComposeDocCardElement(uploaded, latestHost);
+              insertDocCardIntoComposeBody(body, card);
+              body.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            showToast(`Tracked document link inserted for "${uploaded.filename}".`, 'success');
+          })
+          .catch((err) => {
+            console.warn('[CSL] Add document upload error:', file.name, err);
+            showToast(`Failed to attach tracked document "${file.name}".`, 'error');
+          })
+          .finally(() => {
+            pendingDocUploads.delete(uploadTask);
+          });
+        pendingDocUploads.add(uploadTask);
+      }
+    },
+    { once: true },
+  );
+
+  input.addEventListener('cancel', cleanupInput, { once: true });
+  input.click();
+}
+
+function openAttachMenu(composeWindow: Element, attachBtn: HTMLElement) {
+  const existing = document.getElementById(ATTACH_MENU_ID);
+  if (existing && existing.getAttribute('data-anchor-match') === attachBtn.getAttribute('data-csl-anchor-id')) {
+    closeAttachMenu();
+    return;
+  }
+  closeAttachMenu();
+
+  let anchorId = attachBtn.getAttribute('data-csl-anchor-id');
+  if (!anchorId) {
+    anchorId = `csl-att-${Math.random().toString(36).slice(2, 9)}`;
+    attachBtn.setAttribute('data-csl-anchor-id', anchorId);
+  }
+
+  const menu = document.createElement('div');
+  menu.id = ATTACH_MENU_ID;
+  menu.setAttribute('data-csl-attach-menu', 'true');
+  menu.setAttribute('data-anchor-match', anchorId);
+  menu.setAttribute('role', 'menu');
+  menu.style.cssText = [
+    'position:fixed',
+    'z-index:100000',
+    'min-width:248px',
+    'background:#fff',
+    'border:1px solid #dadce0',
+    'border-radius:10px',
+    'box-shadow:0 4px 16px rgba(60,64,67,0.22)',
+    'padding:6px 0',
+    'font-family:"Google Sans",Roboto,Arial,sans-serif',
+    'color:#202124',
+  ].join(';');
+
+  const makeItem = (iconSvg: string, title: string, subtitle: string, onSelect: () => void) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.setAttribute('role', 'menuitem');
+    item.style.cssText = [
+      'width:100%',
+      'display:flex',
+      'align-items:flex-start',
+      'gap:10px',
+      'padding:9px 14px',
+      'border:none',
+      'background:transparent',
+      'text-align:left',
+      'cursor:pointer',
+      'transition:background 0.12s',
+    ].join(';');
+
+    const iconWrap = document.createElement('span');
+    iconWrap.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;flex-shrink:0;margin-top:1px;';
+    iconWrap.innerHTML = iconSvg;
+
+    const textWrap = document.createElement('span');
+    textWrap.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
+
+    const titleEl = document.createElement('span');
+    titleEl.style.cssText = 'font-size:13px;font-weight:500;color:#202124;line-height:1.25;';
+    titleEl.textContent = title;
+
+    const subEl = document.createElement('span');
+    subEl.style.cssText = 'font-size:11px;color:#5f6368;line-height:1.25;';
+    subEl.textContent = subtitle;
+
+    textWrap.appendChild(titleEl);
+    textWrap.appendChild(subEl);
+    item.appendChild(iconWrap);
+    item.appendChild(textWrap);
+
+    item.addEventListener('mouseenter', () => {
+      item.style.background = '#f1f3f4';
+    });
+    item.addEventListener('mouseleave', () => {
+      item.style.background = 'transparent';
+    });
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAttachMenu();
+      onSelect();
+    });
+    return item;
+  };
+
+  const paperclipSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5f6368" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+  const docSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1a73e8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>`;
+
+  menu.appendChild(
+    makeItem(
+      paperclipSvg,
+      'Attach files',
+      'Standard Gmail attachment (not tracked)',
+      () => triggerNativeGmailAttach(attachBtn),
+    ),
+  );
+
+  const divider = document.createElement('div');
+  divider.style.cssText = 'height:1px;background:#e8eaed;margin:4px 0;';
+  menu.appendChild(divider);
+
+  menu.appendChild(
+    makeItem(
+      docSvg,
+      'Add documents',
+      'Tracked link in email body (opens, time & downloads)',
+      () => handleAddTrackedDocuments(composeWindow),
+    ),
+  );
+
+  document.body.appendChild(menu);
+
+  const btnRect = attachBtn.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(btnRect.left, window.innerWidth - menuRect.width - 8));
+  const topAbove = btnRect.top - menuRect.height - 6;
+  const top = topAbove >= 8 ? topAbove : Math.min(window.innerHeight - menuRect.height - 8, btnRect.bottom + 6);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  const onOutsideMouseDown = (ev: MouseEvent) => {
+    const t = ev.target as Node | null;
+    if (t && (menu.contains(t) || attachBtn.contains(t))) return;
+    closeAttachMenu();
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Escape') closeAttachMenu();
+  };
+  document.addEventListener('mousedown', onOutsideMouseDown, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  attachMenuDismissCleanup = () => {
+    document.removeEventListener('mousedown', onOutsideMouseDown, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+  };
+}
+
+function hookAttachButton(composeWindow: Element) {
+  const attachBtn = getComposeAttachButton(composeWindow);
+  if (!attachBtn || attachBtn.hasAttribute(ATTACH_HOOK_ATTR)) return;
+  attachBtn.setAttribute(ATTACH_HOOK_ATTR, 'true');
+
+  const interceptPreClick = (e: Event) => {
+    if (attachBtn.hasAttribute(ATTACH_BYPASS_ATTR)) return;
+    if (!getTrackingEnabledSync()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    e.stopPropagation();
+  };
+
+  attachBtn.addEventListener('pointerdown', interceptPreClick, true);
+  attachBtn.addEventListener('mousedown', interceptPreClick, true);
+  attachBtn.addEventListener(
+    'click',
+    (e) => {
+      if (attachBtn.hasAttribute(ATTACH_BYPASS_ATTR)) return;
+      if (!getTrackingEnabledSync()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      openAttachMenu(composeWindow, attachBtn);
+    },
+    true,
+  );
+}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -472,8 +917,12 @@ function hookSendButton(composeWindow: Element) {
       if (pendingFileReads.size > 0) {
         await Promise.all(Array.from(pendingFileReads));
       }
+      if (pendingDocUploads.size > 0) {
+        await Promise.all(Array.from(pendingDocUploads));
+      }
       const domChips = getComposeAttachmentChips(composeWindow);
       const { canUseSmtp, attachments } = matchAttachmentsForDomChips(composeWindow, domChips);
+      const activeDocumentIds = getActiveDocumentIdsInCompose(composeWindow, getComposeBody(composeWindow));
 
       if (totalGroupRecipients > 1) {
         if (domChips.length > 0 && !canUseSmtp) {
@@ -520,6 +969,7 @@ function hookSendButton(composeWindow: Element) {
               sender,
               idempotencyKey,
               ...(attachments.length > 0 ? { attachments } : {}),
+              ...(activeDocumentIds.length > 0 ? { documentIds: activeDocumentIds } : {}),
             });
             clearTimeout(slowToastTimer);
 
@@ -538,19 +988,23 @@ function hookSendButton(composeWindow: Element) {
 
               composeWindow.removeAttribute(SEND_KEY_ATTR);
               composeFilesMap.delete(composeWindow);
+              composeDocsMap.delete(composeWindow);
               const discardBtn = getDiscardDraftButton(composeWindow);
               if (discardBtn) {
                 suppressDraftDiscardedSnackbar();
                 discardBtn.click();
               }
+              const optedOut = groupResult.optedOutCount ?? 0;
+              const optOutSuffix =
+                optedOut > 0 ? ` (${optedOut} opted out \u2014 sent untracked)` : '';
               if (groupResult.deliveryMode === 'smtp') {
                 showToast(
-                  `Message sent (${groupResult.sentCount} tracked copies via SMTP with shared To/Cc).`,
+                  `Message sent (${groupResult.sentCount} copies via SMTP with shared To/Cc)${optOutSuffix}.`,
                   'success',
                 );
               } else {
                 showToast(
-                  `Sent ${groupResult.sentCount} 1-on-1 copies via Gmail API fallback (configure SMTP in Settings for shared Reply-All).`,
+                  `Sent ${groupResult.sentCount} 1-on-1 copies via Gmail API fallback${optOutSuffix}.`,
                   'info',
                 );
               }
@@ -585,6 +1039,7 @@ function hookSendButton(composeWindow: Element) {
         composeWindow,
         recipientSnapshot,
         customAttachmentToast,
+        activeDocumentIds,
       );
       if (!ok) {
         showToast('CSL - MailTracker was updated — refresh this Gmail tab (Ctrl+R) before sending.', 'error');
@@ -685,6 +1140,7 @@ function processComposeWindows() {
   for (const win of getComposeWindows()) {
     mountToggleButton(win);
     hookSendButton(win);
+    hookAttachButton(win);
     if (!win.hasAttribute(RECIPIENT_WATCH_ATTR)) {
       win.setAttribute(RECIPIENT_WATCH_ATTR, 'true');
       const syncRecipients = () => rememberExpandedRecipients(win);
@@ -728,6 +1184,18 @@ function scrubSenderTrackingPixels() {
   const imgs = document.querySelectorAll<HTMLImageElement>('div[role="main"] img[src*="api/track"]');
   for (const img of Array.from(imgs)) {
     img.src = BLANK_PIXEL_DATA_URI;
+  }
+
+  if (window.location.hash.toLowerCase().includes('sent')) {
+    const host = getApiConfigSync().host.replace(/\/+$/, '');
+    if (host) {
+      const docLinks = document.querySelectorAll<HTMLAnchorElement>(`div[role="main"] a[href^="${host}/d/"]`);
+      for (const anchor of Array.from(docLinks)) {
+        if (!anchor.href.includes('preview=1')) {
+          anchor.href += anchor.href.includes('?') ? '&preview=1' : '?preview=1';
+        }
+      }
+    }
   }
 }
 
@@ -780,11 +1248,12 @@ function runSafe(label: string, fn: () => unknown) {
 
 async function init() {
   cleanupStaleStyles();
-  await loadInitialState().catch(() => {});
+  await loadInitialState().catch(() => { });
 
   document.addEventListener('change', (e) => {
     const target = e.target as HTMLInputElement | null;
     if (!target || target.tagName !== 'INPUT' || target.type !== 'file') return;
+    if (target.hasAttribute(DOC_INPUT_ATTR)) return;
     const compose = resolveTargetCompose(target);
     if (compose) {
       captureFilesForCompose(compose, target.files);
@@ -813,7 +1282,10 @@ async function init() {
         if (!(n instanceof Element)) return false;
         const own =
           n.id === BUTTON_ID ||
+          n.id === ATTACH_MENU_ID ||
           n.hasAttribute(BUTTON_CELL_ATTR) ||
+          n.hasAttribute(DOC_INPUT_ATTR) ||
+          n.hasAttribute(DOC_CARD_ATTR) ||
           n.hasAttribute('data-csl-toast') ||
           n.hasAttribute('data-csl-list-icon') ||
           n.id === 'csl-mailsuite-sidebar';
@@ -823,7 +1295,10 @@ async function init() {
         if (!(n instanceof Element)) return false;
         const own =
           n.id === BUTTON_ID ||
+          n.id === ATTACH_MENU_ID ||
           n.hasAttribute(BUTTON_CELL_ATTR) ||
+          n.hasAttribute(DOC_INPUT_ATTR) ||
+          n.hasAttribute(DOC_CARD_ATTR) ||
           n.hasAttribute('data-csl-toast') ||
           n.hasAttribute('data-csl-list-icon') ||
           n.id === 'csl-mailsuite-sidebar';

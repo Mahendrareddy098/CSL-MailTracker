@@ -64,6 +64,7 @@ model EmailRecipient {
   address        String
   type           String     @default("to")
   deliveryStatus String     @default("pending")
+  trackingStatus String     @default("TRACKED")
   sentAt         DateTime?
   messageId      String?
   deliveryError  String?
@@ -132,6 +133,7 @@ model DocumentLink {
   recipientId      String?
   recipient        EmailRecipient? @relation(fields: [recipientId], references: [id], onDelete: SetNull)
   recipientAddress String?
+  trackingDisabled Boolean         @default(false)
   createdAt        DateTime        @default(now())
   views            DocumentView[]
 
@@ -141,15 +143,18 @@ model DocumentLink {
 }
 
 model DocumentView {
-  id              String       @id @default(cuid())
-  documentId      String
-  document        Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  linkId          String
-  link            DocumentLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
-  recipientId     String?
-  viewedAt        DateTime     @default(now())
-  durationSeconds Int          @default(0)
-  downloaded      Boolean      @default(false)
+  id               String       @id @default(cuid())
+  documentId       String
+  document         Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  linkId           String
+  link             DocumentLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  recipientId      String?
+  viewedAt         DateTime     @default(now())
+  durationSeconds  Int          @default(0)
+  pagesViewedCount Int          @default(0)
+  totalPages       Int          @default(0)
+  viewedPages      Int[]        @default([])
+  downloaded       Boolean      @default(false)
   downloadedAt    DateTime?
   ipAddress       String?
   userAgent       String?
@@ -159,4 +164,30 @@ model DocumentView {
 
   @@index([documentId, viewedAt])
   @@index([linkId])
+}
+
+model GlobalTrackingOptOut {
+  id         String    @id @default(uuid())
+  email      String    @unique @db.VarChar(255)
+  status     String    @default("OPT_IN") @db.VarChar(20)
+  optedOutAt DateTime? @map("opted_out_at")
+  optedInAt  DateTime? @map("opted_in_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@index([email])
+  @@map("global_tracking_opt_out")
+}
+
+model TrackingPreferenceToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique @map("token_hash")
+  email     String    @db.VarChar(255)
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([email])
+  @@index([expiresAt])
+  @@map("tracking_preference_tokens")
 }

@@ -662,6 +662,27 @@ export function getSender(): string {
   return 'unknown@gmail.com';
 }
 
+export function getComposeAttachButton(composeWindow: Element): HTMLElement | null {
+  const selectors = [
+    'div[command="Files"][role="button"]',
+    '[command="Files"]',
+    'div[role="button"][aria-label*="Attach files" i]',
+    'div[role="button"][data-tooltip*="Attach files" i]',
+  ];
+  let firstMatch: HTMLElement | null = null;
+  for (const s of selectors) {
+    const matches = Array.from(composeWindow.querySelectorAll<HTMLElement>(s));
+    for (const el of matches) {
+      if (el.closest('[data-csl-attach-menu]')) continue;
+      if (!firstMatch) firstMatch = el;
+      if (typeof el.offsetParent === 'undefined' || el.offsetParent !== null) {
+        return el;
+      }
+    }
+  }
+  return firstMatch;
+}
+
 export function getSendButton(composeWindow: Element): HTMLElement | null {
   const selectors = [
     'div.aoO[role="button"]',

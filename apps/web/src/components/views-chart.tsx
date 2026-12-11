@@ -16,7 +16,7 @@ export function ViewsChart({ emails }: { emails: Email[] }) {
   const subtitle = range === '24h' ? 'Last 24 hours' : range === '7d' ? 'Last 7 days' : 'Last 30 days';
 
   return (
-    <Card className="bg-card border-border">
+    <Card className="glass-surface">
       <CardContent className="p-5">
         <div className="flex items-center justify-between mb-5">
           <div>

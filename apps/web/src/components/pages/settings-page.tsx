@@ -71,7 +71,7 @@ export function SettingsPage({
     <>
       <PageHeader title="Settings" />
       <main className="p-6 max-w-2xl space-y-6">
-        <Card className="bg-card border-border">
+        <Card className="glass-surface">
           <CardContent className="p-6 space-y-4">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -84,7 +84,7 @@ export function SettingsPage({
                 </p>
               </div>
               {initialGmailSendEnabled ? (
-                <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/20 text-[10px] flex-shrink-0">
+                <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 text-[10px] flex-shrink-0">
                   <CheckCircle2 className="w-3 h-3 mr-1" />
                   Authorized
                 </Badge>
@@ -110,7 +110,7 @@ export function SettingsPage({
           </CardContent>
         </Card>
 
-        <Card className="bg-card border-border">
+        <Card className="glass-surface">
           <CardContent className="p-6 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -123,7 +123,7 @@ export function SettingsPage({
                 </p>
               </div>
               {configured ? (
-                <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/20 text-[10px] flex-shrink-0">
+                <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 text-[10px] flex-shrink-0">
                   <CheckCircle2 className="w-3 h-3 mr-1" />
                   Connected
                 </Badge>
@@ -181,7 +181,7 @@ export function SettingsPage({
               </Button>
 
               {message && (
-                <p className={`text-xs ${message.kind === 'ok' ? 'text-emerald-400' : 'text-destructive'}`}>
+                <p className={`text-xs ${message.kind === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}`}>
                   {message.text}
                 </p>
               )}

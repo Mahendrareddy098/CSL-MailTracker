@@ -1,13 +1,22 @@
 import {
+  buildCleanSentArchiveRawMime,
   buildPersonalizedSmtpMail,
   appendTrackingPixel,
   rewriteHtmlLinksForRecipient,
   normalizeEmailBodyHtml,
 } from './smtp';
 import {
-  buildTrackedDocumentCardHtml,
-  insertDocumentCardsBeforeSignature,
+  applyTrackedDocumentLinksToHtml,
+  type RecipientDocumentLinkInput,
 } from '../docs/storage';
+import {
+  appendTrackingPreferenceFooter,
+  buildTrackingPreferenceUrl,
+  checkTrackingEligibilityBatch,
+  createPreferenceToken,
+  normalizeOptOutEmail,
+  type TrackingEligibilityResult,
+} from '../tracking/preferences';
 
 const GROUP_SEND_CONCURRENCY = 1;
 
@@ -16,6 +25,7 @@ export type DeliveryMode = 'smtp' | 'gmail_api';
 export type RecipientInput = {
   address: string;
   type: 'to' | 'cc' | 'bcc';
+  trackingStatus?: 'TRACKED' | 'OPT_OUT';
 };
 
 export type StoredRecipient = {
@@ -23,6 +33,7 @@ export type StoredRecipient = {
   address: string;
   type: string;
   deliveryStatus: string;
+  trackingStatus?: string;
 };
 
 export type StoredGroupEmail = {
@@ -56,7 +67,7 @@ export type GroupSendDeps = {
     userId: string;
     emailId: string;
     documentIds: string[];
-    recipients: { id: string; address: string }[];
+    recipients: { id: string; address: string; trackingStatus?: string }[];
   }) => Promise<
     {
       documentId: string;
@@ -66,6 +77,8 @@ export type GroupSendDeps = {
       linkId: string;
     }[]
   >;
+  checkEligibilityBatch?: (emails: string[]) => Promise<Map<string, TrackingEligibilityResult>>;
+  issuePreferenceUrl?: (email: string, publicHost: string) => Promise<string | null>;
 };
 
 export type GroupAttachmentInput = {
@@ -103,8 +116,9 @@ export type GroupSendOutcome = {
   hasSharedReplyAllHeaders: boolean;
   fallbackNotice: string | null;
   failed: { address: string; error: string }[];
-  recipients: { id: string; address: string; type: string; deliveryStatus: string }[];
+  recipients: { id: string; address: string; type: string; deliveryStatus: string; trackingStatus: string }[];
   extraSentMessageIds?: string[];
+  allSentSmtpMessageIds?: string[];
 };
 
 export type PreparedGroupSend = {
@@ -114,7 +128,9 @@ export type PreparedGroupSend = {
   headerTo: string[];
   headerCc: string[];
   normalizedHtml: string;
-  recipientLinksById: Map<string, string>;
+  recipientDocLinksById: Map<string, RecipientDocumentLinkInput[]>;
+  archiveDocLinks: RecipientDocumentLinkInput[];
+  preferenceUrlsByAddress: Map<string, string>;
   smtpAttachments?: { filename: string; content: Buffer; contentType: string }[];
 };
 
@@ -136,7 +152,10 @@ export function normalizeAddressList(raw: unknown): string[] {
 
 export async function prepareGroupSend(
   req: GroupSendRequest,
-  deps: Pick<GroupSendDeps, 'findByIdempotencyKey' | 'createEmailWithRecipients' | 'attachDocuments'> &
+  deps: Pick<
+    GroupSendDeps,
+    'findByIdempotencyKey' | 'createEmailWithRecipients' | 'attachDocuments' | 'checkEligibilityBatch' | 'issuePreferenceUrl'
+  > &
     Partial<Pick<GroupSendDeps, 'sendSmtpMail'>>,
 ): Promise<PreparedGroupSend> {
   const toSet = new Set(req.toList);
@@ -144,11 +163,22 @@ export async function prepareGroupSend(
   const ccSet = new Set(ccUnique);
   const bccUnique = req.bccList.filter((a) => !toSet.has(a) && !ccSet.has(a));
 
-  const recipientRecords: RecipientInput[] = [
+  const baseRecipients = [
     ...req.toList.map((address) => ({ address, type: 'to' as const })),
     ...ccUnique.map((address) => ({ address, type: 'cc' as const })),
     ...bccUnique.map((address) => ({ address, type: 'bcc' as const })),
   ];
+
+  // Verify global opt-out status independently per recipient before creating any tracking records.
+  const eligibilityMap = await (deps.checkEligibilityBatch
+    ? deps.checkEligibilityBatch(baseRecipients.map((r) => r.address))
+    : checkTrackingEligibilityBatch(baseRecipients.map((r) => r.address)));
+
+  const recipientRecords: RecipientInput[] = baseRecipients.map((r) => {
+    const elig = eligibilityMap.get(normalizeOptOutEmail(r.address));
+    const trackingStatus = elig && elig.trackingAllowed ? ('TRACKED' as const) : ('OPT_OUT' as const);
+    return { ...r, trackingStatus };
+  });
 
   let email: StoredGroupEmail | null = null;
   if (req.idempotencyKey) {
@@ -181,31 +211,56 @@ export async function prepareGroupSend(
   const headerCc = email.recipients.filter((r) => r.type === 'cc').map((r) => r.address);
 
   const normalizedHtml = normalizeEmailBodyHtml(req.html);
-  const cleanHost = req.publicHost.replace(/\/+$/, '');
-  const recipientLinksById = new Map<string, string>();
+  const recipientDocLinksById = new Map<string, RecipientDocumentLinkInput[]>();
+  let archiveDocLinks: RecipientDocumentLinkInput[] = [];
   if (req.documentIds && req.documentIds.length > 0 && deps.attachDocuments) {
     const docLinks = await deps.attachDocuments({
       userId: req.userId,
       emailId: email.id,
       documentIds: req.documentIds,
-      recipients: email.recipients.map((r) => ({ id: r.id, address: r.address })),
+      recipients: email.recipients.map((r) => ({
+        id: r.id,
+        address: r.address,
+        trackingStatus: r.trackingStatus,
+      })),
     });
     for (const rec of email.recipients) {
       const linksForRec = docLinks.filter((l) => l.recipientId === rec.id);
       if (linksForRec.length > 0) {
-        const cardsHtml = linksForRec
-          .map((l) =>
-            buildTrackedDocumentCardHtml({
-              filename: l.filename,
-              sizeBytes: l.sizeBytes,
-              url: `${cleanHost}/d/${l.linkId}`,
-            }),
-          )
-          .join('');
-        recipientLinksById.set(rec.id, cardsHtml);
+        const mapped = linksForRec.map((l) => ({
+          documentId: l.documentId,
+          filename: l.filename,
+          sizeBytes: l.sizeBytes,
+          linkId: l.linkId,
+        }));
+        recipientDocLinksById.set(rec.id, mapped);
+        if (archiveDocLinks.length === 0) {
+          archiveDocLinks = mapped;
+        }
       }
     }
   }
+
+  const preferenceUrlsByAddress = new Map<string, string>();
+  const issueUrl =
+    deps.issuePreferenceUrl ??
+    (async (recipientEmail: string, publicHost: string) => {
+      const issued = await createPreferenceToken(recipientEmail);
+      return buildTrackingPreferenceUrl(publicHost, issued.rawToken);
+    });
+
+  for (const rec of email.recipients) {
+    if (rec.deliveryStatus === 'sent') continue;
+    const norm = normalizeOptOutEmail(rec.address);
+    if (!norm || preferenceUrlsByAddress.has(norm)) continue;
+    try {
+      const url = await issueUrl(norm, req.publicHost);
+      if (url) preferenceUrlsByAddress.set(norm, url);
+    } catch (err) {
+      console.warn('[GroupSend] Failed to issue preference token for recipient:', norm, err);
+    }
+  }
+
   const smtpAttachments =
     effectiveMode === 'smtp' && req.attachments && req.attachments.length > 0
       ? req.attachments.map((att) => ({
@@ -222,9 +277,37 @@ export async function prepareGroupSend(
     headerTo,
     headerCc,
     normalizedHtml,
-    recipientLinksById,
+    recipientDocLinksById,
+    archiveDocLinks,
+    preferenceUrlsByAddress,
     smtpAttachments,
   };
+}
+
+export async function buildPreparedCleanSentArchive(
+  prepared: PreparedGroupSend,
+): Promise<{ messageId: string; rawMime: Buffer }> {
+  const archiveHtml =
+    prepared.archiveDocLinks.length > 0
+      ? applyTrackedDocumentLinksToHtml(
+          prepared.normalizedHtml,
+          prepared.archiveDocLinks,
+          prepared.req.publicHost,
+          { querySuffix: '?preview=1' },
+        )
+      : prepared.normalizedHtml;
+
+  return buildCleanSentArchiveRawMime({
+    emailId: prepared.email.id,
+    from: prepared.req.sender,
+    fromName: prepared.req.fromName,
+    to: prepared.headerTo,
+    cc: prepared.headerCc,
+    bcc: prepared.req.bccList,
+    subject: prepared.req.subject,
+    html: archiveHtml,
+    attachments: prepared.smtpAttachments,
+  });
 }
 
 export async function executeGroupSend(
@@ -262,7 +345,17 @@ export async function deliverPreparedGroupSend(
   prepared: PreparedGroupSend,
   deps: Pick<GroupSendDeps, 'markRecipientSent' | 'markRecipientFailed' | 'sendSmtpMail' | 'sendGmailApiMail'>,
 ): Promise<GroupSendOutcome> {
-  const { req, email, effectiveMode, headerTo, headerCc, normalizedHtml, recipientLinksById, smtpAttachments } = prepared;
+  const {
+    req,
+    email,
+    effectiveMode,
+    headerTo,
+    headerCc,
+    normalizedHtml,
+    recipientDocLinksById,
+    preferenceUrlsByAddress,
+    smtpAttachments,
+  } = prepared;
 
   const deliverOne = async (
     rec: StoredRecipient,
@@ -271,8 +364,12 @@ export async function deliverPreparedGroupSend(
     newlySent?: boolean;
     smtpMessageId?: string | null;
     failure?: { address: string; error: string };
-    status: { id: string; address: string; type: string; deliveryStatus: string };
+    status: { id: string; address: string; type: string; deliveryStatus: string; trackingStatus: string };
   }> => {
+    const isOptedOut = rec.trackingStatus === 'OPT_OUT' || email.deliveryMode === 'opt_out';
+    const trackingStatus = isOptedOut ? 'OPT_OUT' : 'TRACKED';
+    const preferenceUrl = preferenceUrlsByAddress.get(normalizeOptOutEmail(rec.address)) ?? null;
+
     if (rec.deliveryStatus === 'sent') {
       return {
         alreadySent: true,
@@ -281,6 +378,7 @@ export async function deliverPreparedGroupSend(
           address: rec.address,
           type: rec.type,
           deliveryStatus: 'sent',
+          trackingStatus,
         },
       };
     }
@@ -290,9 +388,9 @@ export async function deliverPreparedGroupSend(
       let smtpMessageId: string | null = null;
 
       if (effectiveMode === 'smtp' && deps.sendSmtpMail) {
-        const recCardsHtml = recipientLinksById.get(rec.id) || '';
-        const recHtml = recCardsHtml
-          ? insertDocumentCardsBeforeSignature(normalizedHtml, recCardsHtml)
+        const recLinks = recipientDocLinksById.get(rec.id) ?? [];
+        const recHtml = recLinks.length > 0
+          ? applyTrackedDocumentLinksToHtml(normalizedHtml, recLinks, req.publicHost)
           : normalizedHtml;
         const mailOptions = buildPersonalizedSmtpMail({
           from: req.sender,
@@ -304,23 +402,27 @@ export async function deliverPreparedGroupSend(
           html: recHtml,
           publicHost: req.publicHost,
           trackingId: rec.id,
+          disableTracking: isOptedOut,
+          preferenceFooterUrl: preferenceUrl,
           attachments: smtpAttachments,
         });
         const info = await deps.sendSmtpMail(mailOptions);
         messageId = info?.messageId || mailOptions.messageId;
         smtpMessageId = messageId;
       } else if (deps.sendGmailApiMail) {
-        const recCardsHtml = recipientLinksById.get(rec.id) || '';
-        const recHtml = recCardsHtml
-          ? insertDocumentCardsBeforeSignature(normalizedHtml, recCardsHtml)
+        const recLinks = recipientDocLinksById.get(rec.id) ?? [];
+        const recHtml = recLinks.length > 0
+          ? applyTrackedDocumentLinksToHtml(normalizedHtml, recLinks, req.publicHost)
           : normalizedHtml;
-        const rewritten = rewriteHtmlLinksForRecipient(recHtml, req.publicHost, rec.id);
-        const trackedHtml = appendTrackingPixel(rewritten, req.publicHost, rec.id);
+        const withPref = preferenceUrl ? appendTrackingPreferenceFooter(recHtml, preferenceUrl) : recHtml;
+        const finalHtml = isOptedOut
+          ? withPref
+          : appendTrackingPixel(rewriteHtmlLinksForRecipient(withPref, req.publicHost, rec.id), req.publicHost, rec.id);
         const sent = await deps.sendGmailApiMail({
           from: req.sender,
           to: rec.address,
           subject: req.subject,
-          html: trackedHtml,
+          html: finalHtml,
         });
         messageId = sent?.id ?? null;
       } else {
@@ -336,6 +438,7 @@ export async function deliverPreparedGroupSend(
           address: rec.address,
           type: rec.type,
           deliveryStatus: 'sent',
+          trackingStatus,
         },
       };
     } catch (err) {
@@ -348,6 +451,7 @@ export async function deliverPreparedGroupSend(
           address: rec.address,
           type: rec.type,
           deliveryStatus: 'failed',
+          trackingStatus,
         },
       };
     }
@@ -372,7 +476,7 @@ export async function deliverPreparedGroupSend(
   let newlySentCount = 0;
   const newlySentSmtpMessageIds: string[] = [];
   const failed: { address: string; error: string }[] = [];
-  const finalStatuses: { id: string; address: string; type: string; deliveryStatus: string }[] = [];
+  const finalStatuses: { id: string; address: string; type: string; deliveryStatus: string; trackingStatus: string }[] = [];
 
   for (const res of results) {
     if (res.alreadySent) alreadySentCount += 1;
@@ -407,5 +511,6 @@ export async function deliverPreparedGroupSend(
     failed,
     recipients: finalStatuses,
     extraSentMessageIds,
+    allSentSmtpMessageIds: newlySentSmtpMessageIds,
   };
 }

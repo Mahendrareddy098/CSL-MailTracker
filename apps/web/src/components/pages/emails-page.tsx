@@ -3,13 +3,22 @@
 import { useDashboard } from '@/hooks/use-dashboard';
 import { EmailList } from '@/components/email-list';
 import { EmailDetail } from '@/components/email-detail';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/ui/page-header';
 import type { Email } from '@/lib/types';
 
-export function EmailsPage({ emails }: { emails: Email[] }) {
+export function EmailsPage({
+  emails,
+  initialSelectedEmailId = null,
+}: {
+  emails: Email[];
+  initialSelectedEmailId?: string | null;
+}) {
   const {
     search,
     setSearch,
+    statusFilter,
+    setStatusFilter,
     sortKey,
     sortDir,
     toggleSort,
@@ -18,35 +27,45 @@ export function EmailsPage({ emails }: { emails: Email[] }) {
     setSelectedEmailId,
     selectedEmail,
     getIpGroups,
-  } = useDashboard(emails);
+  } = useDashboard(emails, initialSelectedEmailId);
 
   return (
     <>
       <PageHeader title="Emails" />
       <main className="p-6">
-        <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
-          <div className={selectedEmail ? 'xl:col-span-2' : 'xl:col-span-5'}>
-            <EmailList
-              emails={sortedEmails}
-              search={search}
-              onSearchChange={setSearch}
-              sortKey={sortKey}
-              sortDir={sortDir}
-              onToggleSort={toggleSort}
-              selectedEmailId={selectedEmailId}
-              onSelectEmail={setSelectedEmailId}
-            />
-          </div>
-          {selectedEmail && (
-            <div className="xl:col-span-3">
-              <EmailDetail
-                email={selectedEmail}
-                ipGroups={getIpGroups(selectedEmail)}
-                onClose={() => setSelectedEmailId(null)}
-              />
-            </div>
-          )}
-        </div>
+        <EmailList
+          emails={sortedEmails}
+          search={search}
+          onSearchChange={setSearch}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          sortKey={sortKey}
+          sortDir={sortDir}
+          onToggleSort={toggleSort}
+          selectedEmailId={selectedEmailId}
+          onSelectEmail={setSelectedEmailId}
+        />
+
+        <Dialog
+          open={Boolean(selectedEmail)}
+          onOpenChange={(open) => {
+            if (!open) setSelectedEmailId(null);
+          }}
+        >
+          <DialogContent>
+            {selectedEmail && (
+              <>
+                <DialogTitle className="sr-only">{selectedEmail.subject}</DialogTitle>
+                <EmailDetail
+                  email={selectedEmail}
+                  ipGroups={getIpGroups(selectedEmail)}
+                  onClose={() => setSelectedEmailId(null)}
+                  inDialog
+                />
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
       </main>
     </>
   );

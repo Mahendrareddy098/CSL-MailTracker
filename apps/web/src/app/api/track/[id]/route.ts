@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbConnector } from '@/lib/db/connector';
 import { getViewDetails, isProxyUserAgent } from '@/lib/tracking/view-details';
-import { isGmailProxy, isGoogleProxyIp, isGoogleScannerIp, normalizeIp } from '@/lib/ua-parser';
+import { isAppleMppIp, isGmailProxy, isGoogleProxyIp, isGoogleScannerIp, normalizeIp } from '@/lib/ua-parser';
 import { consumeSenderViewing } from '@/lib/tracking/sender-guard';
 
 export const dynamic = 'force-dynamic';
@@ -56,6 +56,22 @@ function hasMicrosoftProxyHeaders(request: NextRequest): boolean {
   return msHeaders.some((h) => request.headers.has(h));
 }
 
+function hasAppleMailPrivacySignals(request: NextRequest, ua: string, rawIp: string | null): boolean {
+  const trimmed = ua.trim();
+  if (trimmed === 'Mozilla/5.0') return true;
+  const isOtherBrowser = /Chrome\/|Edg\/|Firefox\/|CriOS\/|FxiOS\//i.test(trimmed);
+  if (isAppleMppIp(rawIp) && !isOtherBrowser) return true;
+  if (
+    /Macintosh|iPhone|iPad/i.test(trimmed) &&
+    !isOtherBrowser &&
+    !request.headers.get('accept-language') &&
+    !request.headers.get('sec-fetch-dest')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isPrefetchRequest(request: NextRequest): boolean {
   const purpose = (
     request.headers.get('sec-purpose') ||
@@ -91,8 +107,13 @@ export async function GET(
     let email = await dbConnector.getEmailById(cleanId);
     let recipientId: string | undefined;
     let recipientPendingDelivery = false;
+    let isOptedOut = false;
 
-    if (!email) {
+    if (email) {
+      isOptedOut =
+        email.deliveryMode === 'opt_out' ||
+        email.recipients.some((r) => r.trackingStatus === 'OPT_OUT');
+    } else {
       const recipientRow = await dbConnector.getEmailRecipientById(cleanId);
       if (recipientRow) {
         email = {
@@ -103,6 +124,9 @@ export async function GET(
         };
         recipientId = recipientRow.id;
         recipientPendingDelivery = recipientRow.deliveryStatus === 'pending';
+        isOptedOut =
+          recipientRow.trackingStatus === 'OPT_OUT' ||
+          recipientRow.email.deliveryMode === 'opt_out';
       }
     }
 
@@ -111,8 +135,15 @@ export async function GET(
       return new NextResponse(PIXEL, { headers: PIXEL_RESPONSE_HEADERS });
     }
 
+    if (isOptedOut) {
+      return new NextResponse(PIXEL, { headers: PIXEL_RESPONSE_HEADERS });
+    }
+
     const AGE_MS = Date.now() - email.createdAt.getTime();
-    const SUPPRESS_WINDOW_MS = 60_000;
+    // For SMTP group sends, IMAP cleanup replaces Sent copies with an untracked archive
+    // within ~1-2s, so a shorter 5s window preserves office same-IP colleague opens.
+    const isPerRecipientSmtp = email.deliveryMode === 'smtp' && Boolean(recipientId);
+    const SUPPRESS_WINDOW_MS = isPerRecipientSmtp ? 5_000 : 60_000;
     const SUPPRESS_PROXY_PREFETCH_MS = 3_000;
     const SUPPRESS_COMPOSE_PREVIEW_MS = 2_500;
     const sameSenderIp =
@@ -127,6 +158,12 @@ export async function GET(
     const googleScannerIp = isGoogleScannerIp(rawIp);
     const googleProxyIp = isGoogleProxyIp(rawIp);
     const detectedGoogleProxyIp = googleProxyIp && !isProxyUserAgent(userAgent);
+    const detectedApplePrivacy =
+      !msHeaders &&
+      !gmailViaHeader &&
+      !detectedGoogleProxyIp &&
+      !isProxyUserAgent(userAgent) &&
+      hasAppleMailPrivacySignals(request, userAgent, rawIp);
     let effectiveUa = userAgent;
     if (msHeaders && !isProxyUserAgent(userAgent)) {
       effectiveUa = 'OutlookImageProxy/detected-via-headers ' + userAgent;
@@ -134,6 +171,8 @@ export async function GET(
       effectiveUa = 'GoogleImageProxy/detected-via-headers ' + userAgent;
     } else if (detectedGoogleProxyIp) {
       effectiveUa = 'GoogleImageProxy/detected-via-ip ' + userAgent;
+    } else if (detectedApplePrivacy) {
+      effectiveUa = 'AppleMailProxy/detected ' + userAgent;
     }
 
     const isImmediateComposeLoad = !isProxyUserAgent(effectiveUa) && AGE_MS < SUPPRESS_COMPOSE_PREVIEW_MS;
@@ -142,17 +181,23 @@ export async function GET(
     const isAutomatedScannerHit =
       (googleScannerIp && !isGmailProxy(userAgent)) || recipientPendingDelivery;
     const isSenderProxyHit =
-      isAutomatedScannerHit ||
-      (isProxyUserAgent(effectiveUa) &&
-        (AGE_MS < SUPPRESS_PROXY_PREFETCH_MS || consumeSenderViewing(email.id)));
+      isProxyUserAgent(effectiveUa) &&
+      (AGE_MS < SUPPRESS_PROXY_PREFETCH_MS || consumeSenderViewing(email.id));
 
-    if (isSenderView) {
-      console.log('[API] GET /api/track/ <- Suppressed sender self-open for email:', email.id);
+    if (isSenderView || isAutomatedScannerHit) {
+      console.log(
+        '[API] GET /api/track/ <- Suppressed non-open hit for email:',
+        email.id,
+        isAutomatedScannerHit ? '| automatedScanner: true' : '| senderView: true',
+      );
     } else {
       const details = isSenderProxyHit
         ? { browser: 'Sender proxy', os: 'Proxy', device: 'Image proxy' }
         : getViewDetails(effectiveUa);
-      const logUa = msHeaders || gmailViaHeader || detectedGoogleProxyIp ? effectiveUa : userAgent;
+      const logUa =
+        msHeaders || gmailViaHeader || detectedGoogleProxyIp || detectedApplePrivacy
+          ? effectiveUa
+          : userAgent;
 
       dbConnector
         .logEmailView(email.id, {

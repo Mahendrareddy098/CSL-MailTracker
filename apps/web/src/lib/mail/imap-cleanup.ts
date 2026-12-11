@@ -5,6 +5,11 @@ export type ImapCleanupParams = {
   user: string;
   pass: string;
   extraMessageIds: string[];
+  cleanSentArchive?: {
+    messageId: string;
+    rawMime: Buffer;
+    allSentMessageIds: string[];
+  };
   host?: string;
   port?: number;
   rejectUnauthorized?: boolean;
@@ -62,6 +67,7 @@ class SimpleImapClient {
     resolve: (res: TaggedResponse) => void;
     reject: (err: Error) => void;
     timer: NodeJS.Timeout;
+    onContinuation?: () => void;
   } | null = null;
 
   constructor(socket: tls.TLSSocket) {
@@ -102,6 +108,13 @@ class SimpleImapClient {
         continue;
       }
 
+      if (p.tag !== null && line.startsWith('+') && p.onContinuation) {
+        const cont = p.onContinuation;
+        p.onContinuation = undefined;
+        cont();
+        continue;
+      }
+
       if (line.startsWith(`${p.tag} `)) {
         const rest = line.slice(p.tag.length + 1);
         const spaceIdx = rest.indexOf(' ');
@@ -138,6 +151,29 @@ class SimpleImapClient {
       }, timeoutMs);
       this.pending = { tag, lines: [], resolve, reject, timer };
       this.socket.write(`${tag} ${cmd}\r\n`);
+    });
+  }
+
+  append(mailbox: string, flags: string, literal: Buffer, timeoutMs: number): Promise<TaggedResponse> {
+    return new Promise((resolve, reject) => {
+      this.tagCounter += 1;
+      const tag = `A${this.tagCounter}`;
+      const timer = setTimeout(() => {
+        this.failPending(new Error('IMAP command timeout: APPEND'));
+      }, timeoutMs);
+      this.pending = {
+        tag,
+        lines: [],
+        resolve,
+        reject,
+        timer,
+        onContinuation: () => {
+          this.socket.write(literal);
+          this.socket.write('\r\n');
+        },
+      };
+      const flagsPart = flags ? `(${flags}) ` : '';
+      this.socket.write(`${tag} APPEND ${quoteImapString(mailbox)} ${flagsPart}{${literal.length}}\r\n`);
     });
   }
 
@@ -215,10 +251,15 @@ function parseSearchUids(lines: string[]): string[] {
  */
 export async function cleanupExtraSentCopiesViaImap(params: ImapCleanupParams): Promise<{
   movedCount: number;
+  archivedCleanCopy?: boolean;
   skippedReason?: string;
 }> {
-  const targets = params.extraMessageIds.map((id) => id.trim()).filter(Boolean);
-  if (targets.length === 0) {
+  const fallbackTargets = params.extraMessageIds.map((id) => id.trim()).filter(Boolean);
+  const archive = params.cleanSentArchive;
+  const archiveAllTargets = archive
+    ? archive.allSentMessageIds.map((id) => id.trim()).filter(Boolean)
+    : [];
+  if (fallbackTargets.length === 0 && archiveAllTargets.length === 0) {
     return { movedCount: 0, skippedReason: 'no-extra-ids' };
   }
 
@@ -247,6 +288,33 @@ export async function cleanupExtraSentCopiesViaImap(params: ImapCleanupParams): 
 
     await client.command(`SELECT ${quoteImapString(sentBox)}`, timeoutMs);
 
+    // Best practice: append a single untracked archival copy (no pixel, ?preview=1 doc links)
+    // FIRST, and only remove all N tracked SMTP copies once the clean copy is safely in Sent.
+    let archivedCleanCopy = false;
+    let targets = fallbackTargets;
+    if (archive && archiveAllTargets.length > 0 && archive.rawMime.length > 0) {
+      try {
+        const cleanArchiveId = archive.messageId.replace(/^<|>$/g, '');
+        const existingRes = await client.command(
+          `UID SEARCH HEADER Message-ID ${quoteImapString(cleanArchiveId)}`,
+          timeoutMs,
+        );
+        if (parseSearchUids(existingRes.lines).length === 0) {
+          await client.append(sentBox, '\\Seen', archive.rawMime, Math.max(timeoutMs, 15_000));
+        }
+        archivedCleanCopy = true;
+        targets = archiveAllTargets;
+      } catch (appendErr) {
+        console.warn('[API] IMAP clean Sent APPEND failed; keeping primary Sent copy:', appendErr);
+        targets = fallbackTargets;
+      }
+    }
+
+    if (targets.length === 0) {
+      await client.command('LOGOUT', timeoutMs).catch(() => {});
+      return { movedCount: 0, archivedCleanCopy, skippedReason: 'no-delete-targets' };
+    }
+
     const remainingTargets = new Set(targets);
     const foundUids = new Set<string>();
 
@@ -270,7 +338,7 @@ export async function cleanupExtraSentCopiesViaImap(params: ImapCleanupParams): 
     }
 
     if (foundUids.size === 0) {
-      return { movedCount: 0, skippedReason: 'not-found-in-sent' };
+      return { movedCount: 0, archivedCleanCopy, skippedReason: 'not-found-in-sent' };
     }
 
     const uidSet = Array.from(foundUids).join(',');
@@ -282,7 +350,7 @@ export async function cleanupExtraSentCopiesViaImap(params: ImapCleanupParams): 
       await client.command('EXPUNGE', timeoutMs);
     }
 
-    // Purge ONLY these exact extra Sent copies from Trash so Gmail doesn't show
+    // Purge ONLY these exact tracked Sent copies from Trash so Gmail doesn't show
     // "N deleted messages in this conversation" at the bottom of the Sent thread.
     try {
       await client.command(`SELECT ${quoteImapString(trashBox)}`, timeoutMs);
@@ -303,11 +371,11 @@ export async function cleanupExtraSentCopiesViaImap(params: ImapCleanupParams): 
         await client.command('EXPUNGE', timeoutMs);
       }
     } catch {
-      // Non-fatal: extra copies are already out of Sent.
+      // Non-fatal: tracked copies are already out of Sent.
     }
 
     await client.command('LOGOUT', timeoutMs).catch(() => {});
-    return { movedCount: foundUids.size };
+    return { movedCount: foundUids.size, archivedCleanCopy };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { movedCount: 0, skippedReason: message };

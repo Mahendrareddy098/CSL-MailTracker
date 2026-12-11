@@ -1,12 +1,24 @@
 import { useMemo, useState, useCallback } from 'react';
 import { classifyView, isCountedOpen } from '@/lib/ua-parser';
-import type { Email, SortKey, SortDir, DashboardStats, IpGroup } from '@/lib/types';
+import type { Email, SortKey, SortDir, StatusFilter, DashboardStats, IpGroup } from '@/lib/types';
 
-export function useDashboard(emails: Email[]) {
+export function isEmailFullyOptedOut(email: Email): boolean {
+  if (email.deliveryMode === 'opt_out') return true;
+  const recs = email.recipients ?? [];
+  return recs.length > 0 && recs.every((r) => r.trackingStatus === 'OPT_OUT');
+}
+
+export function hasOptOutRecipient(email: Email): boolean {
+  if (email.deliveryMode === 'opt_out') return true;
+  return (email.recipients ?? []).some((r) => r.trackingStatus === 'OPT_OUT');
+}
+
+export function useDashboard(emails: Email[], initialSelectedEmailId: string | null = null) {
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [sortKey, setSortKey] = useState<SortKey>('createdAt');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-  const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
+  const [selectedEmailId, setSelectedEmailId] = useState<string | null>(initialSelectedEmailId);
 
   const toggleSort = useCallback((key: SortKey) => {
     if (sortKey === key) {
@@ -19,14 +31,17 @@ export function useDashboard(emails: Email[]) {
 
   const filteredEmails = useMemo(() => {
     const q = search.toLowerCase().trim();
-    if (!q) return emails;
-    return emails.filter(
-      (e) =>
+    return emails.filter((e) => {
+      if (statusFilter === 'opt_out' && !hasOptOutRecipient(e)) return false;
+      if (statusFilter === 'tracked' && isEmailFullyOptedOut(e)) return false;
+      if (!q) return true;
+      return (
         e.subject.toLowerCase().includes(q) ||
         e.recipient.toLowerCase().includes(q) ||
         e.sender.toLowerCase().includes(q)
-    );
-  }, [emails, search]);
+      );
+    });
+  }, [emails, search, statusFilter]);
 
   const sortedEmails = useMemo(() => {
     return [...filteredEmails].sort((a, b) => {
@@ -53,7 +68,10 @@ export function useDashboard(emails: Email[]) {
   const stats: DashboardStats = useMemo(() => {
     const allViews = emails.flatMap((e) => e.views);
     const countedOpens = allViews.filter(isCountedOpen);
-    const proxyList = allViews.filter((v) => classifyView(v) === 'proxy');
+    const proxyList = allViews.filter((v) => {
+      const cat = classifyView(v);
+      return cat === 'proxy' || cat === 'apple_proxy';
+    });
     const senderList = allViews.filter((v) => classifyView(v) === 'sender');
     const unknownList = allViews.filter((v) => classifyView(v) === 'unknown');
     const totalClicks = emails.reduce((sum, e) => sum + e.clicks.length, 0);
@@ -125,6 +143,7 @@ export function useDashboard(emails: Email[]) {
 
   return {
     search, setSearch,
+    statusFilter, setStatusFilter,
     sortKey, sortDir, toggleSort,
     sortedEmails,
     stats,

@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireApiUser, isAuthResponse } from '@/lib/auth/api-auth';
 import { dbConnector } from '@/lib/db/connector';
-import { sanitizeDocumentFilename, saveDocumentBytes } from '@/lib/docs/storage';
+import {
+  documentStorageService,
+  MAX_DOCUMENT_RETENTION_DAYS,
+  sanitizeDocumentFilename,
+  saveDocumentBytes,
+} from '@/lib/docs/storage';
 
 export const dynamic = 'force-dynamic';
 
@@ -52,6 +57,8 @@ export async function POST(request: NextRequest) {
         filename: doc.filename,
         contentType: doc.contentType,
         sizeBytes: doc.sizeBytes,
+        retentionDays: MAX_DOCUMENT_RETENTION_DAYS,
+        expiresAt: documentStorageService.getExpiresAt(doc.createdAt).toISOString(),
       },
       { status: 201 },
     );

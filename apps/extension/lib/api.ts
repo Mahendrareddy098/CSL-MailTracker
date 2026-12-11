@@ -57,7 +57,12 @@ export type RegisteredDocumentLink = {
 };
 
 export type RegisterEmailResponseData = {
-  id: string;
+  id: string | null;
+  emailRecordId?: string;
+  trackingAllowed?: boolean;
+  trackingStatus?: 'TRACKED' | 'OPT_OUT';
+  preferenceUrl?: string | null;
+  preferenceFooterHtml?: string | null;
   documentLinks?: RegisteredDocumentLink[];
 };
 
@@ -95,7 +100,9 @@ export async function registerEmailDetailed(
   });
 
   if (res.ok && res.data) {
-    const ids = Array.isArray(res.data) ? res.data.map((e) => e.id) : [res.data.id];
+    const ids = Array.isArray(res.data)
+      ? res.data.map((e) => e.id ?? e.emailRecordId ?? 'opt_out')
+      : [res.data.id ?? res.data.emailRecordId ?? 'opt_out'];
     console.log('[CSL] registerEmail <- OK', ids);
     return { ok: true, data: res.data };
   }
@@ -113,7 +120,7 @@ export async function registerEmailDetailed(
   return { ok: false, status: res.status, error: errorMsg };
 }
 
-export async function registerEmail(subject: string, recipient: string, sender: string): Promise<{ id: string } | { id: string }[] | null> {
+export async function registerEmail(subject: string, recipient: string, sender: string): Promise<{ id: string | null } | { id: string | null }[] | null> {
   const result = await registerEmailDetailed(subject, recipient, sender);
   return result.ok ? result.data : null;
 }
@@ -163,6 +170,7 @@ export type GroupSendResult =
       partial: boolean;
       deliveryMode: 'smtp' | 'gmail_api';
       fallbackNotice: string | null;
+      optedOutCount?: number;
     }
   | { ok: false; status: number; error: string };
 
@@ -178,13 +186,17 @@ export async function sendGroupEmail(payload: GroupSendPayload): Promise<GroupSe
     partial?: boolean;
     deliveryMode?: 'smtp' | 'gmail_api';
     fallbackNotice?: string | null;
+    recipients?: { trackingStatus?: string }[];
   }>({
     type: 'CSL_SEND_GROUP_EMAIL',
     payload,
   }, timeoutMs);
 
   if (res.ok && res.data) {
-    console.log('[CSL] sendGroupEmail <- OK', res.data.emailId, '| sentCount:', res.data.sentCount, '| mode:', res.data.deliveryMode);
+    const optedOutCount = Array.isArray(res.data.recipients)
+      ? res.data.recipients.filter((r) => r.trackingStatus === 'OPT_OUT').length
+      : 0;
+    console.log('[CSL] sendGroupEmail <- OK', res.data.emailId, '| sentCount:', res.data.sentCount, '| mode:', res.data.deliveryMode, '| optedOutCount:', optedOutCount);
     return {
       ok: true,
       emailId: res.data.emailId,
@@ -193,6 +205,7 @@ export async function sendGroupEmail(payload: GroupSendPayload): Promise<GroupSe
       partial: Boolean(res.data.partial),
       deliveryMode: res.data.deliveryMode === 'smtp' ? 'smtp' : 'gmail_api',
       fallbackNotice: res.data.fallbackNotice ?? null,
+      optedOutCount,
     };
   }
 
@@ -205,12 +218,31 @@ export function getPixelUrl(emailId: string): string {
   return apiUrl(`/api/track/${emailId}.gif`);
 }
 
+export type TrackedDocumentSummary = {
+  id: string;
+  filename: string;
+  sizeBytes: number;
+  viewsCount: number;
+  downloadsCount: number;
+  totalDurationSeconds: number;
+  perRecipient: {
+    recipientAddress: string | null;
+    viewsCount: number;
+    durationSeconds: number;
+    pagesViewedCount?: number;
+    totalPages?: number;
+    downloaded: boolean;
+    lastViewedAt: string | null;
+  }[];
+};
+
 export type TrackingData = {
   id: string;
   subject: string;
   sender: string;
   recipient: string;
   totalViews: number;
+  applePrefetchViews?: number;
   uniqueIps: number;
   lastView: string | null;
   views: {
@@ -225,6 +257,7 @@ export type TrackingData = {
     device?: string | null;
     category?: string | null;
   }[];
+  documents?: TrackedDocumentSummary[];
 };
 
 export async function fetchTrackingData(

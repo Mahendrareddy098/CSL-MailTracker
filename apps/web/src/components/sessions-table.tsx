@@ -83,7 +83,7 @@ export function SessionsTable({ sessions, search, onSearchChange }: {
               const browser = parseBrowser(ua);
               const ip = session.ipAddress || 'Unknown';
               return (
-                <TableRow key={session.id} className="border-border">
+                <TableRow key={session.id} className="border-border/60 glass-row csl-virtual-row">
                   <TableCell>
                     <Avatar className="w-7 h-7">
                       <AvatarFallback className={`text-[10px] font-bold ${getAvatarColor(ip)}`}>{ip.slice(-2)}</AvatarFallback>

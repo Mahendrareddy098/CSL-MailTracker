@@ -1,5 +1,5 @@
-export type ProxyKind = 'gmail' | 'outlook';
-export type ViewCategory = 'confirmed' | 'proxy' | 'sender' | 'unknown';
+export type ProxyKind = 'gmail' | 'outlook' | 'apple';
+export type ViewCategory = 'confirmed' | 'apple_proxy' | 'proxy' | 'sender' | 'unknown';
 
 export function normalizeIp(ip: string | null | undefined): string | null {
   if (!ip) return null;
@@ -46,6 +46,18 @@ export function isGoogleProxyIp(ip: string | null | undefined): boolean {
   return false;
 }
 
+/** Apple Inc. owns 17.0.0.0/8, used by Apple Mail Privacy Protection relays. */
+export function isAppleMppIp(ip: string | null | undefined): boolean {
+  const octets = parseIpv4Octets(ip);
+  return Boolean(octets && octets[0] === 17);
+}
+
+export function isAppleProxy(ua: string): boolean {
+  if (!ua) return false;
+  const trimmed = ua.trim();
+  return /AppleMailProxy/i.test(trimmed) || trimmed === 'Mozilla/5.0';
+}
+
 export function isGmailProxy(ua: string): boolean {
   if (!ua) return false;
   return /GoogleImageProxy/i.test(ua) || /ggpht\.com/i.test(ua);
@@ -68,6 +80,7 @@ export function isOutlookProxy(ua: string): boolean {
 export function getProxyKind(ua: string): ProxyKind | null {
   if (isGmailProxy(ua)) return 'gmail';
   if (isOutlookProxy(ua)) return 'outlook';
+  if (isAppleProxy(ua)) return 'apple';
   return null;
 }
 
@@ -76,6 +89,7 @@ export function parseBrowser(ua: string): string {
   // Proxy / bot detections come first so they are never misattributed to a real browser
   if (isGmailProxy(ua)) return 'Gmail proxy';
   if (isOutlookProxy(ua)) return 'Outlook proxy';
+  if (isAppleProxy(ua)) return 'Apple Mail proxy';
   if (ua.includes('Edg/')) return 'Edge';
   if (ua.includes('OPR/') || ua.includes('Opera')) return 'Opera';
   if (ua.includes('Firefox/')) return 'Firefox';
@@ -89,13 +103,14 @@ export function parseOS(ua: string): string {
   if (!ua || ua === 'unknown') return 'Unknown';
   if (isGmailProxy(ua)) return 'Proxy';
   if (isOutlookProxy(ua)) return 'Microsoft proxy';
+  if (isAppleProxy(ua)) return 'Apple proxy';
   if (ua.includes('Windows NT 10') || ua.includes('Windows NT 11')) return 'Windows 10/11';
   if (ua.includes('Windows NT 6.3')) return 'Windows 8.1';
   if (ua.includes('Windows NT 6.1')) return 'Windows 7';
   if (ua.includes('Windows')) return 'Windows';
+  if (ua.includes('iPhone') || ua.includes('iPad') || ua.includes('iPod')) return 'iOS';
   if (ua.includes('Mac OS X')) return 'macOS';
   if (ua.includes('Android')) return 'Android';
-  if (ua.includes('iPhone') || ua.includes('iPad')) return 'iOS';
   if (ua.includes('Linux')) return 'Linux';
   return 'Unknown';
 }
@@ -111,13 +126,14 @@ export function parseDevice(ua: string): string {
 
 /** Returns true when a user-agent string belongs to a known image-proxy service. */
 export function isProxyUserAgent(ua: string): boolean {
-  return isGmailProxy(ua) || isOutlookProxy(ua);
+  return isGmailProxy(ua) || isOutlookProxy(ua) || isAppleProxy(ua);
 }
 
 /**
- * Classifies a view event into one of four mutually exclusive categories:
+ * Classifies a view event into one of five mutually exclusive categories:
  * - `proxy`: sender-triggered or pre-fetch proxy hit (`browser === 'Sender proxy'`)
  * - `sender`: possible sender self-open (requester IP matches sender IP)
+ * - `apple_proxy`: Apple Mail Privacy Protection automated pre-fetch (excluded from Opens)
  * - `unknown`: missing IP or unrecognized/unknown user agent
  * - `confirmed`: recipient open (direct client open or verified client Gmail/Outlook proxy open)
  */
@@ -135,6 +151,9 @@ export function classifyView(view: {
     return 'sender';
   }
   const ua = view.userAgent || '';
+  if (isAppleProxy(ua) || view.browser === 'Apple Mail proxy') {
+    return 'apple_proxy';
+  }
   if (
     isProxyUserAgent(ua) ||
     view.device === 'Image proxy' ||

@@ -21,7 +21,7 @@ function CopyButton({ text }: { text: string }) {
       onClick={() => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); }}
       className="p-1 rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
     >
-      {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+      {copied ? <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3 h-3" />}
     </button>
   );
 }
@@ -81,7 +81,7 @@ function UrlTypeBadge({ url }: { url: string }) {
   const kind = classifyUrl(url);
   if (kind === 'document') {
     return (
-      <Badge variant="secondary" className="text-[9px] font-medium px-1.5 py-0 gap-0.5 bg-blue-500/10 text-blue-400 border-blue-500/20">
+      <Badge variant="secondary" className="text-[9px] font-medium px-1.5 py-0 gap-0.5 bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20">
         <FileText className="w-2.5 h-2.5" />
         doc
       </Badge>
@@ -126,7 +126,8 @@ function renderRecipientCell(
 
 function RecipientStatusList({ email }: { email: Email }) {
   const recipients = email.recipients ?? [];
-  if (recipients.length <= 1) return null;
+  const hasAnyOptOut = recipients.some((r) => r.trackingStatus === 'OPT_OUT') || email.deliveryMode === 'opt_out';
+  if (recipients.length <= 1 && !hasAnyOptOut) return null;
 
   const hasAttributedEvents =
     email.views.some((v) => Boolean(v.recipientId)) ||
@@ -154,7 +155,7 @@ function RecipientStatusList({ email }: { email: Email }) {
           </Badge>
         )}
         {isSharedPixelMode && (
-          <Badge variant="secondary" className="text-[10px] text-amber-500">
+          <Badge variant="secondary" className="text-[10px] text-amber-700 dark:text-amber-500">
             Shared pixel · No individual attribution
           </Badge>
         )}
@@ -168,21 +169,44 @@ function RecipientStatusList({ email }: { email: Email }) {
 
       <div className="space-y-1.5">
         {recipients.map((rec) => {
-          const allRecViews = email.views
-            .filter((v) => v.recipientId === rec.id)
-            .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime());
+          const isOptOut = rec.trackingStatus === 'OPT_OUT' || email.deliveryMode === 'opt_out';
+          const allRecViews = isOptOut
+            ? []
+            : email.views
+                .filter((v) => v.recipientId === rec.id)
+                .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime());
           const countedViews = allRecViews.filter((v) => isCountedOpen(v));
-          const recClicks = email.clicks
-            .filter((c) => c.recipientId === rec.id)
-            .sort((a, b) => new Date(b.clickedAt).getTime() - new Date(a.clickedAt).getTime());
+          const appleProxyViews = allRecViews.filter((v) => classifyView(v) === 'apple_proxy');
+          const recDocViews = isOptOut
+            ? []
+            : (email.documents ?? [])
+                .flatMap((doc) => {
+                  const matchingLinkIds = new Set(
+                    doc.links.filter((l) => l.recipientId === rec.id).map((l) => l.id),
+                  );
+                  return doc.views
+                    .filter((dv) => dv.recipientId === rec.id || matchingLinkIds.has(dv.linkId))
+                    .map((dv) => ({ ...dv, filename: doc.filename }));
+                })
+                .sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime());
+          const recClicks = isOptOut
+            ? []
+            : email.clicks
+                .filter((c) => c.recipientId === rec.id)
+                .sort((a, b) => new Date(b.clickedAt).getTime() - new Date(a.clickedAt).getTime());
           const opened = countedViews.length > 0;
           const clicked = recClicks.length > 0;
-          const latestView = countedViews[0] ?? null;
+          const openedViaDoc = recDocViews.length > 0;
+          const hasApplePrefetch = appleProxyViews.length > 0;
+          const latestView = countedViews[0] ?? appleProxyViews[0] ?? null;
+          const latestDocView = recDocViews[0] ?? null;
           const latestTime = latestView
             ? latestView.viewedAt
-            : recClicks[0]
-              ? recClicks[0].clickedAt
-              : null;
+            : latestDocView
+              ? latestDocView.viewedAt
+              : recClicks[0]
+                ? recClicks[0].clickedAt
+                : null;
           const latestCategory = latestView ? classifyView(latestView) : null;
 
           return (
@@ -195,8 +219,11 @@ function RecipientStatusList({ email }: { email: Email }) {
                   <Mail className="w-3.5 h-3.5 text-primary/60 flex-shrink-0" />
                   <span className="text-[12px] text-foreground font-medium truncate">{rec.address}</span>
                   <Badge variant="secondary" className="text-[9px] px-1.5 py-0 uppercase">{rec.type}</Badge>
-                  <span className="text-[10px] text-muted-foreground/70 font-mono truncate hidden sm:inline" title={`Tracking ID: ${rec.id}`}>
-                    {rec.id}
+                  <span
+                    className="text-[10px] text-muted-foreground/70 font-mono truncate hidden sm:inline"
+                    title={isOptOut ? 'Tracking ID: N/A (OPT_OUT)' : `Tracking ID: ${rec.id}`}
+                  >
+                    {isOptOut ? 'N/A' : rec.id}
                   </span>
                   {rec.deliveryStatus === 'failed' && (
                     <Badge className="bg-red-500/15 text-red-400 border-red-500/20 text-[9px] px-1.5 py-0" title={rec.deliveryError || undefined}>
@@ -205,24 +232,48 @@ function RecipientStatusList({ email }: { email: Email }) {
                   )}
                 </div>
                 <div className="flex items-center gap-2 flex-shrink-0">
-                  {!isSharedPixelMode && (opened || clicked) && (
+                  {!isOptOut && !isSharedPixelMode && (opened || clicked || openedViaDoc) && (
                     <span className="text-[11px] text-muted-foreground">
-                      {countedViews.length} open{countedViews.length !== 1 ? 's' : ''}
-                      {clicked ? ` · ${recClicks.length} click${recClicks.length !== 1 ? 's' : ''}` : ''}
+                      {[
+                        countedViews.length > 0 ? `${countedViews.length} open${countedViews.length !== 1 ? 's' : ''}` : null,
+                        recDocViews.length > 0 ? `${recDocViews.length} doc` : null,
+                        clicked ? `${recClicks.length} click${recClicks.length !== 1 ? 's' : ''}` : null,
+                      ].filter(Boolean).join(' · ')}
                     </span>
                   )}
-                  {isSharedPixelMode ? (
+                  {isOptOut ? (
+                    <Badge
+                      title="Recipient globally opted out of email tracking — no tracking ID or pixel was sent"
+                      className="bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/25 text-[10px] font-semibold"
+                    >
+                      OPT_OUT
+                    </Badge>
+                  ) : isSharedPixelMode ? (
                     <Badge variant="secondary" className="text-[10px]">Shared</Badge>
                   ) : opened ? (
-                    <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/20 text-[10px]">Opened</Badge>
+                    <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/20 text-[10px]">Opened</Badge>
+                  ) : openedViaDoc ? (
+                    <Badge
+                      title="Recipient opened the attached tracked document (email image pixel was blocked by the mail client)"
+                      className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/25 text-[10px]"
+                    >
+                      Doc Opened
+                    </Badge>
                   ) : clicked ? (
-                    <Badge className="bg-blue-500/15 text-blue-400 border-blue-500/20 text-[10px]">Clicked</Badge>
+                    <Badge className="bg-blue-500/15 text-blue-700 dark:text-blue-400 border-blue-500/20 text-[10px]">Clicked</Badge>
+                  ) : hasApplePrefetch ? (
+                    <Badge
+                      title="Apple Mail Privacy Protection preloaded this image automatically — email may not have been read yet"
+                      className="bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/25 text-[10px]"
+                    >
+                      Apple Prefetch
+                    </Badge>
                   ) : (
                     <Badge variant="secondary" className="text-[10px]">Not Opened</Badge>
                   )}
                 </div>
               </div>
-              {!isSharedPixelMode && latestView && (
+              {!isOptOut && !isSharedPixelMode && latestView ? (
                 <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-muted-foreground">
                   {latestCategory && <ViewCategoryBadge category={latestCategory} userAgent={latestView.userAgent || ''} />}
                   {latestView.ipAddress && <span className="font-mono">{latestView.ipAddress}</span>}
@@ -230,6 +281,15 @@ function RecipientStatusList({ email }: { email: Email }) {
                   <span>{parseOS(latestView.userAgent || '')}</span>
                   <span>{parseDevice(latestView.userAgent || '')}</span>
                   {latestTime && <span>· {format(new Date(latestTime), 'HH:mm:ss')} ({formatRelativeTime(latestTime)})</span>}
+                </div>
+              ) : !isOptOut && !isSharedPixelMode && latestDocView && (
+                <div className="flex flex-wrap items-center gap-2 pl-5 text-[10px] text-muted-foreground">
+                  <Badge className="text-[9px] font-medium px-1.5 py-0 bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/25">Doc View</Badge>
+                  {latestDocView.ipAddress && <span className="font-mono">{latestDocView.ipAddress}</span>}
+                  <span>{latestDocView.browser || 'Unknown'}</span>
+                  <span>{latestDocView.os || 'Unknown'}</span>
+                  <span>{latestDocView.device || 'Unknown'}</span>
+                  <span>· {format(new Date(latestDocView.viewedAt), 'HH:mm:ss')} ({formatRelativeTime(latestDocView.viewedAt)})</span>
                 </div>
               )}
             </div>
@@ -245,8 +305,66 @@ function ViewsTable({ email }: { email: Email }) {
     () => [...email.views].sort((a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime()),
     [email.views]
   );
+  const docViewEntries = useMemo(() => {
+    const entries: {
+      id: string;
+      kind: 'doc';
+      recipientAddress: string | null;
+      ipAddress: string | null;
+      browser: string;
+      os: string;
+      device: string;
+      viewedAt: Date;
+      durationSeconds: number;
+      pagesViewedCount: number;
+      totalPages: number;
+      downloaded: boolean;
+      filename: string;
+    }[] = [];
+    for (const doc of email.documents ?? []) {
+      const linkById = new Map(doc.links.map((l) => [l.id, l]));
+      for (const dv of doc.views) {
+        const link = linkById.get(dv.linkId);
+        entries.push({
+          id: `docview-${dv.id}`,
+          kind: 'doc',
+          recipientAddress: link?.recipientAddress ?? null,
+          ipAddress: dv.ipAddress,
+          browser: dv.browser || 'Unknown',
+          os: dv.os || 'Unknown',
+          device: dv.device || 'Unknown',
+          viewedAt: dv.viewedAt,
+          durationSeconds: dv.durationSeconds,
+          pagesViewedCount: (dv.viewedPages?.length ?? 0) > 0 ? dv.viewedPages!.length : (dv.pagesViewedCount ?? 0),
+          totalPages: dv.totalPages ?? 0,
+          downloaded: dv.downloaded,
+          filename: doc.filename,
+        });
+      }
+    }
+    return entries;
+  }, [email.documents]);
+
+  const combinedRows = useMemo(() => {
+    const pixelRows = sortedViews.map((view) => ({
+      id: view.id,
+      kind: 'pixel' as const,
+      viewedAt: view.viewedAt,
+      view,
+    }));
+    const docRows = docViewEntries.map((docView) => ({
+      id: docView.id,
+      kind: 'doc' as const,
+      viewedAt: docView.viewedAt,
+      docView,
+    }));
+    return [...pixelRows, ...docRows].sort(
+      (a, b) => new Date(b.viewedAt).getTime() - new Date(a.viewedAt).getTime(),
+    );
+  }, [sortedViews, docViewEntries]);
+
   const summary = useMemo(() => summarizeViews(sortedViews), [sortedViews]);
-  if (email.views.length === 0) return null;
+  if (combinedRows.length === 0) return null;
 
   const fallbackRecipient = getRecipientDisplay(email.recipient);
 
@@ -255,18 +373,24 @@ function ViewsTable({ email }: { email: Email }) {
       <h4 className="text-xs font-semibold text-foreground mb-3 flex flex-wrap items-center gap-1.5">
         <Eye className="w-3.5 h-3.5 text-primary" />
         All Views
-        <span className="text-muted-foreground font-normal">({email.views.length})</span>
+        <span className="text-muted-foreground font-normal">({combinedRows.length})</span>
         {summary.directClient > 0 && (
-          <span className="text-[9px] text-emerald-400 font-normal">({summary.directClient} direct)</span>
+          <span className="text-[9px] text-emerald-700 dark:text-emerald-400 font-normal">({summary.directClient} direct)</span>
         )}
         {summary.imageProxy > 0 && (
-          <span className="text-[9px] text-amber-400 font-normal">({summary.imageProxy} image proxy)</span>
+          <span className="text-[9px] text-amber-700 dark:text-amber-400 font-normal">({summary.imageProxy} image proxy)</span>
+        )}
+        {docViewEntries.length > 0 && (
+          <span className="text-[9px] text-indigo-700 dark:text-indigo-400 font-normal">({docViewEntries.length} doc view{docViewEntries.length !== 1 ? 's' : ''})</span>
+        )}
+        {summary.appleProxy > 0 && (
+          <span className="text-[9px] text-violet-700 dark:text-violet-400 font-normal">({summary.appleProxy} apple prefetch)</span>
         )}
         {summary.proxy > 0 && (
-          <span className="text-[9px] text-amber-500 font-normal">({summary.proxy} sender proxy)</span>
+          <span className="text-[9px] text-amber-700 dark:text-amber-500 font-normal">({summary.proxy} sender proxy)</span>
         )}
         {summary.sender > 0 && (
-          <span className="text-[9px] text-sky-400 font-normal">({summary.sender} self-open)</span>
+          <span className="text-[9px] text-sky-700 dark:text-sky-400 font-normal">({summary.sender} self-open)</span>
         )}
         {summary.unknown > 0 && (
           <span className="text-[9px] text-muted-foreground font-normal">({summary.unknown} unknown)</span>
@@ -287,7 +411,43 @@ function ViewsTable({ email }: { email: Email }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {sortedViews.map((view, i) => {
+            {combinedRows.map((row, i) => {
+              if (row.kind === 'doc') {
+                const { docView } = row;
+                return (
+                  <TableRow key={row.id} className="border-border">
+                    <TableCell className="text-[11px] text-muted-foreground font-mono py-2">{combinedRows.length - i}</TableCell>
+                    <TableCell className="py-2">
+                      <div className="flex items-center gap-1.5 min-w-0 max-w-[180px]">
+                        <FileText className="w-3 h-3 text-indigo-700 dark:text-indigo-400 flex-shrink-0" />
+                        {renderRecipientCell(docView.recipientAddress, fallbackRecipient)}
+                      </div>
+                    </TableCell>
+                    <TableCell className="py-2">
+                      <Badge
+                        title={`${docView.filename} · ${formatDurationSeconds(docView.durationSeconds)}${docView.totalPages > 0 ? ` · ${docView.pagesViewedCount}/${docView.totalPages} pages` : ''}${docView.downloaded ? ' · Downloaded' : ''}`}
+                        className="text-[9px] font-medium px-1.5 py-0 bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/25"
+                      >
+                        Doc View ({formatDurationSeconds(docView.durationSeconds)}{docView.totalPages > 0 ? ` · ${docView.pagesViewedCount}/${docView.totalPages}p` : ''})
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="py-2">
+                      <div className="flex items-center gap-1.5">
+                        <Globe className="w-3 h-3 text-muted-foreground/50 flex-shrink-0" />
+                        <span className="text-[12px] text-foreground font-mono">{docView.ipAddress || '—'}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-[12px] text-muted-foreground py-2">{docView.browser}</TableCell>
+                    <TableCell className="py-2"><Badge variant="secondary" className="text-[9px] font-medium px-1.5 py-0">{docView.os}</Badge></TableCell>
+                    <TableCell className="text-[12px] text-muted-foreground py-2">{docView.device}</TableCell>
+                    <TableCell className="text-right py-2">
+                      <span className="text-[12px] text-foreground font-medium">{format(new Date(docView.viewedAt), 'HH:mm:ss')}</span>
+                      <span className="text-[10px] text-muted-foreground ml-1.5">{formatRelativeTime(docView.viewedAt)}</span>
+                    </TableCell>
+                  </TableRow>
+                );
+              }
+              const view = row.view;
               const ua = view.userAgent || '';
               const category = classifyView(view);
               const isNonOpen = category === 'sender' || category === 'unknown';
@@ -301,7 +461,7 @@ function ViewsTable({ email }: { email: Email }) {
                   : parseBrowser(ua);
               return (
                 <TableRow key={view.id} className={`border-border ${isNonOpen || category === 'proxy' ? 'opacity-75' : ''}`}>
-                  <TableCell className="text-[11px] text-muted-foreground font-mono py-2">{sortedViews.length - i}</TableCell>
+                  <TableCell className="text-[11px] text-muted-foreground font-mono py-2">{combinedRows.length - i}</TableCell>
                   <TableCell className="py-2">
                     <div className="flex items-center gap-1.5 min-w-0 max-w-[180px]">
                       <Mail className="w-3 h-3 text-primary/60 flex-shrink-0" />
@@ -370,7 +530,7 @@ function ClicksTable({ clicks, recipient }: { clicks: ClickLog[]; recipient: str
     <div>
       <h4 className="text-xs font-semibold text-foreground mb-3 flex items-center gap-1.5">
         <MousePointerClick className="w-3.5 h-3.5 text-primary" />
-        Link &amp; Document Clicks
+        Link Clicks
         <span className="text-muted-foreground font-normal">({clicks.length})</span>
       </h4>
 
@@ -465,21 +625,30 @@ function DocumentTrackingSection({ email }: { email: Email }) {
     <div className="space-y-3">
       <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5">
         <FileText className="w-3.5 h-3.5 text-primary" />
-        Attached Documents (Tracked)
+        Attached Documents clicks &amp; views
         <span className="text-muted-foreground font-normal">({docs.length})</span>
       </h4>
       {docs.map((doc) => {
         const downloads = doc.views.filter((v) => v.downloaded).length;
+        const docTotalPages = doc.views.reduce((max, v) => Math.max(max, v.totalPages ?? 0), 0);
         const rows = doc.links.map((link) => {
           const linkViews = doc.views.filter((v) => v.linkId === link.id);
           const latest = linkViews[0] ?? null;
-          const totalDuration = linkViews.reduce((max, v) => Math.max(max, v.durationSeconds), 0);
+          const totalDuration = linkViews.reduce((sum, v) => sum + (v.durationSeconds || 0), 0);
+          const totalPages = linkViews.reduce((max, v) => Math.max(max, v.totalPages ?? 0), 0);
+          const uniquePages = new Set(linkViews.flatMap((v) => v.viewedPages ?? []));
+          const pagesViewed =
+            uniquePages.size > 0
+              ? uniquePages.size
+              : linkViews.reduce((max, v) => Math.max(max, v.pagesViewedCount ?? 0), 0);
           const didDownload = linkViews.some((v) => v.downloaded);
           return {
             link,
             viewsCount: linkViews.length,
             latest,
             totalDuration,
+            pagesViewed,
+            totalPages,
             didDownload,
           };
         });
@@ -488,9 +657,12 @@ function DocumentTrackingSection({ email }: { email: Email }) {
           <div key={doc.id} className="rounded-lg border border-border bg-secondary/20 p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <FileText className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" />
+                <FileText className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 flex-shrink-0" />
                 <span className="text-[12px] font-medium text-foreground truncate">{doc.filename}</span>
                 <Badge variant="secondary" className="text-[9px] px-1.5 py-0">{formatDocBytes(doc.sizeBytes)}</Badge>
+                {docTotalPages > 0 && (
+                  <Badge variant="secondary" className="text-[9px] px-1.5 py-0">{docTotalPages} pages</Badge>
+                )}
               </div>
               <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                 <span>{doc.views.length} view{doc.views.length !== 1 ? 's' : ''}</span>
@@ -500,7 +672,16 @@ function DocumentTrackingSection({ email }: { email: Email }) {
             </div>
 
             <div className="space-y-1.5">
-              {rows.map(({ link, viewsCount, latest, totalDuration, didDownload }) => (
+              {rows.map(({ link, viewsCount, latest, totalDuration, pagesViewed, totalPages, didDownload }) => {
+                const isLinkOptOut =
+                  email.deliveryMode === 'opt_out' ||
+                  Boolean(
+                    link.recipientId &&
+                    (email.recipients ?? []).some(
+                      (r) => r.id === link.recipientId && r.trackingStatus === 'OPT_OUT',
+                    ),
+                  );
+                return (
                 <div
                   key={link.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card/60 px-2.5 py-1.5"
@@ -513,6 +694,7 @@ function DocumentTrackingSection({ email }: { email: Email }) {
                       <>
                         <span className="text-muted-foreground">
                           {viewsCount} view{viewsCount !== 1 ? 's' : ''} · {formatDurationSeconds(totalDuration)}
+                          {totalPages > 0 ? ` · ${pagesViewed} / ${totalPages} pages` : ''}
                         </span>
                         {latest?.browser && (
                           <span className="text-muted-foreground">
@@ -520,11 +702,11 @@ function DocumentTrackingSection({ email }: { email: Email }) {
                           </span>
                         )}
                         {didDownload ? (
-                          <Badge className="bg-indigo-500/15 text-indigo-400 border-indigo-500/20 text-[9px] px-1.5 py-0">
+                          <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border-indigo-500/20 text-[9px] px-1.5 py-0">
                             Downloaded
                           </Badge>
                         ) : (
-                          <Badge className="bg-emerald-500/15 text-emerald-400 border-emerald-500/20 text-[9px] px-1.5 py-0">
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/20 text-[9px] px-1.5 py-0">
                             Viewed
                           </Badge>
                         )}
@@ -534,12 +716,17 @@ function DocumentTrackingSection({ email }: { email: Email }) {
                           </span>
                         )}
                       </>
+                    ) : isLinkOptOut ? (
+                      <Badge className="bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/25 text-[9px] px-1.5 py-0 font-semibold">
+                        OPT_OUT
+                      </Badge>
                     ) : (
                       <Badge variant="secondary" className="text-[9px] px-1.5 py-0">Not Viewed</Badge>
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         );
@@ -561,23 +748,88 @@ function DocumentTrackingSection({ email }: { email: Email }) {
 // Main exported component
 // ---------------------------------------------------------------------------
 
-export function EmailDetail({ email, ipGroups, onClose }: { email: Email; ipGroups: IpGroup[]; onClose: () => void }) {
-  const countedViews = email.views.filter((v) => isCountedOpen(v));
-  const docActivityTimes = (email.documents ?? []).flatMap((d) =>
-    d.views.map((dv) => new Date(dv.viewedAt).getTime()),
-  );
-  const activityTimes = [
-    ...countedViews.map((v) => new Date(v.viewedAt).getTime()),
-    ...email.clicks.map((c) => new Date(c.clickedAt).getTime()),
-    ...docActivityTimes,
-  ];
-  const lastView = activityTimes.length > 0 ? new Date(Math.max(...activityTimes)) : null;
-  const summary = useMemo(() => summarizeViews(email.views), [email.views]);
+export function EmailDetail({
+  email,
+  ipGroups,
+  onClose,
+  inDialog = false,
+}: {
+  email: Email;
+  ipGroups: IpGroup[];
+  onClose: () => void;
+  inDialog?: boolean;
+}) {
+  const lastView = useMemo(() => {
+    const countedViews = email.views.filter((v) => isCountedOpen(v));
+    const docActivityTimes = (email.documents ?? []).flatMap((d) =>
+      d.views.map((dv) => new Date(dv.viewedAt).getTime()),
+    );
+    const activityTimes = [
+      ...countedViews.map((v) => new Date(v.viewedAt).getTime()),
+      ...email.clicks.map((c) => new Date(c.clickedAt).getTime()),
+      ...docActivityTimes,
+    ];
+    return activityTimes.length > 0 ? new Date(Math.max(...activityTimes)) : null;
+  }, [email.views, email.clicks, email.documents]);
 
-  return (
-    <Card className="bg-card border-border">
-      <CardContent className="p-0">
-        <div className="p-5 border-b border-border">
+  const summary = useMemo(() => summarizeViews(email.views), [email.views]);
+  const recList = email.recipients ?? [];
+  const optedOutCount = recList.filter((r) => r.trackingStatus === 'OPT_OUT').length;
+  const allOptedOut =
+    email.deliveryMode === 'opt_out' ||
+    (recList.length > 0 && optedOutCount === recList.length);
+  const showRecipientList =
+    recList.length > 1 || optedOutCount > 0 || email.deliveryMode === 'opt_out';
+
+  const innerSections = (
+    <div className="p-5 space-y-5">
+      {showRecipientList && (
+        <RecipientStatusList email={email} />
+      )}
+
+      {(email.documents?.length ?? 0) > 0 && (
+        <>
+          {showRecipientList && <Separator className="bg-border" />}
+          <DocumentTrackingSection email={email} />
+        </>
+      )}
+
+      {email.clicks.length > 0 && (
+        <>
+          {(showRecipientList || (email.documents?.length ?? 0) > 0) && (
+            <Separator className="bg-border" />
+          )}
+          <ClicksTable clicks={email.clicks} recipient={email.recipient} />
+        </>
+      )}
+
+      {(email.views.length > 0 || (email.documents ?? []).some((d) => d.views.length > 0)) && (
+        <>
+          {(showRecipientList || (email.documents?.length ?? 0) > 0 || email.clicks.length > 0) && (
+            <Separator className="bg-border" />
+          )}
+          <ViewsTable email={email} />
+        </>
+      )}
+
+      {!showRecipientList && email.views.length === 0 && email.clicks.length === 0 && (email.documents?.length ?? 0) === 0 && (
+        <div className="text-center py-10">
+          <Eye className="w-8 h-8 mx-auto text-muted-foreground/30 mb-2" />
+          <p className="text-sm text-muted-foreground">No views yet</p>
+        </div>
+      )}
+
+      {allOptedOut && email.views.length === 0 && email.clicks.length === 0 && (email.documents?.length ?? 0) === 0 && (
+        <p className="text-xs text-muted-foreground text-center py-2">
+          Tracking disabled — recipient opted out globally before this email was sent.
+        </p>
+      )}
+    </div>
+  );
+
+  const content = (
+    <>
+      <div className="p-5 border-b border-border flex-shrink-0">
           <div className="flex items-start justify-between">
             <div className="flex-1 min-w-0 pr-4">
               <h2 className="text-sm font-bold text-foreground truncate">{email.subject}</h2>
@@ -586,24 +838,48 @@ export function EmailDetail({ email, ipGroups, onClose }: { email: Email; ipGrou
               {hasOutlookRecipient(email.recipient) && (
                 <div className="mt-1.5"><OutlookBadge /></div>
               )}
-              <div className="flex items-center gap-1 mt-1.5">
-                <span className="text-[10px] text-muted-foreground font-mono">{email.id}</span>
-                <CopyButton text={email.id} />
-              </div>
+              {allOptedOut ? (
+                <div className="flex items-center gap-2 mt-1.5">
+                  <Badge className="bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25 text-[9px] px-1.5 py-0 font-semibold">
+                    OPT_OUT
+                  </Badge>
+                  <span className="text-[10px] text-muted-foreground font-mono" title="Tracking ID: N/A (OPT_OUT)">
+                    Tracking ID: N/A
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 mt-1.5">
+                  <span className="text-[10px] text-muted-foreground font-mono">{email.id}</span>
+                  <CopyButton text={email.id} />
+                  {optedOutCount > 0 && (
+                    <Badge className="ml-1.5 bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/25 text-[9px] px-1.5 py-0 font-semibold">
+                      {optedOutCount} OPT_OUT
+                    </Badge>
+                  )}
+                </div>
+              )}
             </div>
-            <button onClick={onClose} className="p-1.5 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground transition-colors">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close email details"
+              className="p-1.5 rounded-lg hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="grid grid-cols-4 gap-3 mt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
             {[
               { icon: <Eye className="w-4 h-4 text-primary" />, value: summary.opens, label: 'Opens' },
               { icon: <Globe className="w-4 h-4 text-primary" />, value: ipGroups.length, label: 'Unique IPs' },
               { icon: <MousePointerClick className="w-4 h-4 text-primary" />, value: email.clicks.length, label: 'Clicks' },
               { icon: null, value: lastView ? format(lastView, 'HH:mm') : '—', label: 'Last Activity' },
             ].map((stat) => (
-              <div key={stat.label} className="bg-secondary/50 rounded-lg p-3 text-center">
+              <div
+                key={stat.label}
+                className="bg-secondary/50 hover:bg-secondary/80 border border-border/60 rounded-xl p-3 text-center transition-colors"
+              >
                 <div className={`flex items-center justify-center gap-1.5 ${stat.icon ? 'text-lg' : 'text-sm'} font-bold text-foreground`}>
                   {stat.icon}
                   {stat.value}
@@ -616,63 +892,50 @@ export function EmailDetail({ email, ipGroups, onClose }: { email: Email; ipGrou
           {summary.total > 0 && (
             <div className="mt-3 space-y-1">
               <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-                <span>Direct: <strong className="text-emerald-400">{summary.directClient}</strong></span>
+                <span>Direct: <strong className="text-emerald-600 dark:text-emerald-400">{summary.directClient}</strong></span>
                 {summary.imageProxy > 0 && (
-                  <span>Image proxy: <strong className="text-amber-400">{summary.imageProxy}</strong></span>
+                  <span>Image proxy: <strong className="text-amber-600 dark:text-amber-400">{summary.imageProxy}</strong></span>
                 )}
-                <span>Sender proxy: <strong className="text-amber-500">{summary.proxy}</strong></span>
-                <span>Possible self-open: <strong className="text-sky-400">{summary.sender}</strong></span>
+                {summary.appleProxy > 0 && (
+                  <span>Apple prefetch: <strong className="text-violet-600 dark:text-violet-400">{summary.appleProxy}</strong></span>
+                )}
+                <span>Sender proxy: <strong className="text-amber-600 dark:text-amber-500">{summary.proxy}</strong></span>
+                <span>Possible self-open: <strong className="text-sky-600 dark:text-sky-400">{summary.sender}</strong></span>
                 <span>Unknown: <strong className="text-foreground">{summary.unknown}</strong></span>
               </div>
-              {summary.imageProxy > 0 && (
+              {(summary.imageProxy > 0 || summary.appleProxy > 0) && (
                 <p className="text-[10px] text-muted-foreground">
-                  Image proxy hits come from Gmail or Outlook image servers and do not guarantee a human opened the email.
+                  {summary.appleProxy > 0
+                    ? 'Apple prefetch hits come from Apple Mail Privacy Protection (macOS/iOS) and often trigger automatically on unread mail. '
+                    : ''}
+                  {summary.imageProxy > 0
+                    ? 'Image proxy hits come from Gmail or Outlook image servers and do not guarantee a human opened the email.'
+                    : ''}
                 </p>
               )}
             </div>
           )}
         </div>
 
-        <ScrollArea className="h-[500px]">
-          <div className="p-5 space-y-5">
-            {(email.recipients?.length ?? 0) > 1 && (
-              <RecipientStatusList email={email} />
-            )}
+        <div className={inDialog ? 'flex-1 min-h-0 overflow-y-auto overscroll-contain csl-scrollbar' : ''}>
+          {inDialog ? (
+            innerSections
+          ) : (
+            <ScrollArea className="h-[500px]">
+              {innerSections}
+            </ScrollArea>
+          )}
+        </div>
+    </>
+  );
 
-            {(email.documents?.length ?? 0) > 0 && (
-              <>
-                {(email.recipients?.length ?? 0) > 1 && <Separator className="bg-border" />}
-                <DocumentTrackingSection email={email} />
-              </>
-            )}
+  if (inDialog) {
+    return <div className="flex flex-col flex-1 min-h-0 max-h-[90vh]">{content}</div>;
+  }
 
-            {email.clicks.length > 0 && (
-              <>
-                {((email.recipients?.length ?? 0) > 1 || (email.documents?.length ?? 0) > 0) && (
-                  <Separator className="bg-border" />
-                )}
-                <ClicksTable clicks={email.clicks} recipient={email.recipient} />
-              </>
-            )}
-
-            {email.views.length > 0 && (
-              <>
-                {((email.recipients?.length ?? 0) > 1 || (email.documents?.length ?? 0) > 0 || email.clicks.length > 0) && (
-                  <Separator className="bg-border" />
-                )}
-                <ViewsTable email={email} />
-              </>
-            )}
-
-            {email.views.length === 0 && email.clicks.length === 0 && (email.documents?.length ?? 0) === 0 && (
-              <div className="text-center py-10">
-                <Eye className="w-8 h-8 mx-auto text-muted-foreground/30 mb-2" />
-                <p className="text-sm text-muted-foreground">No views yet</p>
-              </div>
-            )}
-          </div>
-        </ScrollArea>
-      </CardContent>
+  return (
+    <Card className="bg-card border-border">
+      <CardContent className="p-0">{content}</CardContent>
     </Card>
   );
 }

@@ -1,4 +1,4 @@
-import { isGmailProxy, isOutlookProxy, isProxyUserAgent } from '@/lib/ua-parser';
+import { isAppleProxy, isGmailProxy, isOutlookProxy, isProxyUserAgent } from '@/lib/ua-parser';
 
 /**
  * Derives view metadata from the User-Agent string only.
@@ -17,6 +17,7 @@ export { isProxyUserAgent };
 function parseBrowser(ua: string): string {
   if (isGmailProxy(ua)) return 'Gmail proxy';
   if (isOutlookProxy(ua)) return 'Outlook proxy';
+  if (isAppleProxy(ua)) return 'Apple Mail proxy';
   if (/Edg\//.test(ua)) return 'Edge';
   if (/Firefox\//.test(ua)) return 'Firefox';
   if (/CriOS\//.test(ua)) return 'Chrome iOS';
@@ -28,6 +29,7 @@ function parseBrowser(ua: string): string {
 function parseOs(ua: string): string {
   if (isGmailProxy(ua)) return 'Proxy';
   if (isOutlookProxy(ua)) return 'Microsoft proxy';
+  if (isAppleProxy(ua)) return 'Apple proxy';
   if (/Windows NT 10/i.test(ua)) return 'Windows';
   if (/Mac OS X/i.test(ua)) return 'macOS';
   if (/Android/i.test(ua)) return 'Android';

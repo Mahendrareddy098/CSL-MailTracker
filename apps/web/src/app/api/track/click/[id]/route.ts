@@ -23,15 +23,22 @@ export async function GET(
   // Resolve either a direct Email ID or a per-recipient EmailRecipient ID.
   let emailId: string | null = null;
   let recipientId: string | undefined;
+  let isOptedOut = false;
 
   const email = await dbConnector.getEmailById(id).catch(() => null);
   if (email) {
     emailId = email.id;
+    isOptedOut =
+      email.deliveryMode === 'opt_out' ||
+      email.recipients.some((r) => r.trackingStatus === 'OPT_OUT');
   } else {
     const recipientRow = await dbConnector.getEmailRecipientById(id).catch(() => null);
     if (recipientRow) {
       emailId = recipientRow.emailId;
       recipientId = recipientRow.id;
+      isOptedOut =
+        recipientRow.trackingStatus === 'OPT_OUT' ||
+        recipientRow.email.deliveryMode === 'opt_out';
     }
   }
 
@@ -44,7 +51,7 @@ export async function GET(
   const redirectResponse = NextResponse.redirect(redirectTo, { status: 302 });
 
   // Log click before sending redirect so dashboard immediately reflects link/doc opens.
-  if (originalUrl && !isClickRateLimited(id)) {
+  if (originalUrl && !isOptedOut && !isClickRateLimited(id)) {
     const rawIp = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
       || request.headers.get('x-real-ip')
       || undefined;

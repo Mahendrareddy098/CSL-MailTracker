@@ -13,15 +13,15 @@ type StatCardProps = {
 
 function StatCard({ label, value, sublabel, icon }: StatCardProps) {
   return (
-    <Card className="bg-card border-border">
+    <Card className="glass-surface glass-interactive group">
       <CardContent className="p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">{label}</p>
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider truncate">{label}</p>
             <p className="text-2xl font-bold text-foreground mt-1.5 tracking-tight">{value}</p>
-            {sublabel && <p className="text-[11px] text-muted-foreground mt-1">{sublabel}</p>}
+            {sublabel && <p className="text-[11px] text-muted-foreground mt-1 truncate">{sublabel}</p>}
           </div>
-          <div className="text-muted-foreground/50">
+          <div className="p-2.5 rounded-xl bg-secondary/70 border border-border/70 text-muted-foreground group-hover:text-primary group-hover:bg-primary/10 group-hover:border-primary/25 transition-all duration-200 group-hover:scale-105 flex-shrink-0">
             {icon}
           </div>
         </div>

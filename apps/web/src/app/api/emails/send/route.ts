@@ -16,10 +16,16 @@ import {
   sendViaGmailApi,
 } from '@/lib/mail/gmail-api';
 import {
+  buildPreparedCleanSentArchive,
   deliverPreparedGroupSend,
   normalizeAddressList,
   prepareGroupSend,
 } from '@/lib/mail/group-send';
+import {
+  buildTrackingPreferenceUrl,
+  checkTrackingEligibilityBatch,
+  createPreferenceToken,
+} from '@/lib/tracking/preferences';
 
 export const dynamic = 'force-dynamic';
 
@@ -230,6 +236,11 @@ export async function POST(request: NextRequest) {
         findByIdempotencyKey: dbConnector.findEmailByIdempotencyKey,
         createEmailWithRecipients: dbConnector.createEmailWithRecipients,
         attachDocuments: dbConnector.attachDocumentsAndCreateLinks,
+        checkEligibilityBatch: checkTrackingEligibilityBatch,
+        issuePreferenceUrl: async (recipientEmail: string, host: string) => {
+          const issued = await createPreferenceToken(recipientEmail);
+          return buildTrackingPreferenceUrl(host, issued.rawToken);
+        },
         sendSmtpMail,
       },
     );
@@ -266,16 +277,25 @@ export async function POST(request: NextRequest) {
           );
           if (
             outcome.deliveryMode === 'smtp' &&
-            outcome.extraSentMessageIds &&
-            outcome.extraSentMessageIds.length > 0 &&
+            outcome.allSentSmtpMessageIds &&
+            outcome.allSentSmtpMessageIds.length > 0 &&
             imapUser &&
             imapPassEnc
           ) {
             const imapPass = decryptSecret(imapPassEnc);
+            const cleanArchive = await buildPreparedCleanSentArchive(prepared).catch(() => null);
             const res = await cleanupExtraSentCopiesViaImap({
               user: imapUser,
               pass: imapPass,
-              extraMessageIds: outcome.extraSentMessageIds,
+              extraMessageIds: outcome.extraSentMessageIds ?? [],
+              ...(cleanArchive
+                ? {
+                    cleanSentArchive: {
+                      ...cleanArchive,
+                      allSentMessageIds: outcome.allSentSmtpMessageIds,
+                    },
+                  }
+                : {}),
             });
             console.log('[API] IMAP Sent cleanup:', res);
           }
@@ -314,6 +334,7 @@ export async function POST(request: NextRequest) {
           address: r.address,
           type: r.type,
           deliveryStatus: r.deliveryStatus === 'sent' ? 'sent' : 'pending',
+          trackingStatus: r.trackingStatus === 'OPT_OUT' ? 'OPT_OUT' : 'TRACKED',
         })),
       },
       { status: 201 },

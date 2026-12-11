@@ -4,6 +4,7 @@ const HOST_KEY = 'csl_mailsuite_host';
 const BUILT_HOST_KEY = 'csl_mailsuite_built_host';
 const TOKEN_KEY = 'csl_mailsuite_token';
 const USER_KEY = 'csl_mailsuite_username';
+const NOTIFY_ENABLED_KEY = 'csl_desktop_notifications_enabled';
 
 const DEFAULT_HOST = normalizeHost(process.env.PLASMO_PUBLIC_API_URL || 'http://localhost:3000');
 
@@ -67,6 +68,25 @@ export async function setTrackAttachmentsEnabled(enabled: boolean): Promise<void
   if (!isExtensionContextValid()) return;
   try {
     await chrome.storage.local.set({ [TRACK_ATTACHMENTS_KEY]: enabled });
+  } catch {
+    // Ignore invalidated context
+  }
+}
+
+export async function getNotificationsEnabled(): Promise<boolean> {
+  if (!isExtensionContextValid()) return true;
+  try {
+    const result = await chrome.storage.local.get(NOTIFY_ENABLED_KEY);
+    return result[NOTIFY_ENABLED_KEY] === undefined ? true : Boolean(result[NOTIFY_ENABLED_KEY]);
+  } catch {
+    return true;
+  }
+}
+
+export async function setNotificationsEnabled(enabled: boolean): Promise<void> {
+  if (!isExtensionContextValid()) return;
+  try {
+    await chrome.storage.local.set({ [NOTIFY_ENABLED_KEY]: enabled });
   } catch {
     // Ignore invalidated context
   }

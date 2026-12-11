@@ -17,17 +17,19 @@ type DataPoint = {
 };
 
 const TOOLTIP_STYLE = {
-  background: 'rgba(20,20,30,0.95)',
-  border: '1px solid rgba(255,255,255,0.1)',
-  borderRadius: '8px',
-  color: '#fff',
+  background: 'var(--popover)',
+  border: '1px solid var(--border)',
+  borderRadius: '10px',
+  color: 'var(--popover-foreground)',
   fontSize: '12px',
   padding: '8px 12px',
+  backdropFilter: 'blur(12px)',
+  boxShadow: '0 10px 30px -10px rgba(0, 0, 0, 0.25)',
 };
 
-const AXIS_TICK = { fill: 'rgba(255,255,255,0.35)', fontSize: 11 };
-const GRID_STROKE = 'rgba(255,255,255,0.04)';
-const CURSOR_FILL = { fill: 'rgba(255,255,255,0.03)' };
+const AXIS_TICK = { fill: 'var(--muted-foreground)', fontSize: 11 };
+const GRID_STROKE = 'var(--border)';
+const CURSOR_FILL = { fill: 'color-mix(in oklab, var(--primary) 8%, transparent)' };
 
 export function BarChartWidget({
   data,
@@ -60,10 +62,10 @@ export function BarChartWidget({
             cursor={CURSOR_FILL}
             formatter={(value) => [`${value} views`, '']}
             labelFormatter={(_, payload) => (payload?.[0]?.payload as Record<string, string>)?.[tooltipLabelKey] || ''}
-            itemStyle={{ color: '#fff' }}
-            labelStyle={{ color: 'rgba(255,255,255,0.6)' }}
+            itemStyle={{ color: 'var(--popover-foreground)' }}
+            labelStyle={{ color: 'var(--muted-foreground)' }}
           />
-          <Bar dataKey="views" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={maxBarSize} />
+          <Bar dataKey="views" fill="var(--primary)" radius={[6, 6, 0, 0]} maxBarSize={maxBarSize} />
         </BarChart>
       </ResponsiveContainer>
     </div>

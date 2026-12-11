@@ -9,7 +9,7 @@ export default async function Overview() {
 
   return (
     <>
-      <AutoRefresh interval={3000} />
+      <AutoRefresh interval={1500} />
       <OverviewPage emails={emails} />
     </>
   );

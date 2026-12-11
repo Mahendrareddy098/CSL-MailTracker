@@ -28,6 +28,68 @@ function formatTime(dateStr: string): string {
   return new Date(dateStr).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '< 1s';
+  if (seconds < 60) return `${seconds}s`;
+  const mins = Math.floor(seconds / 60);
+  const rem = seconds % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+function buildDocumentsSection(documents: TrackingData['documents']): string {
+  if (!documents || documents.length === 0) return '';
+  const rows = documents
+    .map((doc) => {
+      const recRows = doc.perRecipient
+        .map((rec) => {
+          const addr = escapeHtml(rec.recipientAddress || 'Shared link');
+          const pageSummary =
+            rec.totalPages && rec.totalPages > 0
+              ? ` · ${rec.pagesViewedCount ?? 0}/${rec.totalPages}p`
+              : '';
+          const status =
+            rec.viewsCount > 0
+              ? `${rec.viewsCount} view${rec.viewsCount !== 1 ? 's' : ''} · ${formatDuration(rec.durationSeconds)}${pageSummary}${rec.downloaded ? ' · Downloaded' : ''}`
+              : 'Not viewed';
+          const statusColor = rec.viewsCount > 0 ? '#1e8e3e' : '#5f6368';
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:4px;font-size:11px;">
+              <span style="color:#3c4043;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px;" title="${addr}">${addr}</span>
+              <span style="color:${statusColor};font-weight:${rec.viewsCount > 0 ? '500' : '400'};white-space:nowrap;">${status}</span>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        <div style="padding:8px 0;border-bottom:1px solid #f1f3f4;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <span style="font-size:12px;font-weight:500;color:#202124;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(doc.filename)}">${escapeHtml(doc.filename)}</span>
+            <span style="font-size:11px;color:#1a73e8;white-space:nowrap;">${doc.viewsCount} view${doc.viewsCount !== 1 ? 's' : ''}</span>
+          </div>
+          ${recRows}
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <div style="padding:10px 14px 8px;border-bottom:1px solid #dadce0;">
+      <div style="font-size:11px;font-weight:600;color:#5f6368;text-transform:uppercase;letter-spacing:0.6px;margin-bottom:2px;">Tracked documents</div>
+      ${rows}
+    </div>
+  `;
+}
+
 function parseBrowser(ua: string): string {
   if (ua.includes('Edg/')) return 'Edge';
   if (ua.includes('Firefox/')) return 'Firefox';
@@ -134,9 +196,12 @@ function buildSidebarHTML(data: TrackingData): string {
           <div>
             <div style="font-size:14px;font-weight:500;color:#202124;line-height:1.25;">${lastViewText}</div>
             <div style="font-size:12px;color:#5f6368;margin-top:2px;">${data.totalViews} total view${data.totalViews !== 1 ? 's' : ''}</div>
+            ${data.applePrefetchViews && data.applePrefetchViews > 0 ? `<div style="font-size:11px;color:#7c3aed;margin-top:3px;">${data.applePrefetchViews} Apple Mail prefetch (may be unread)</div>` : ''}
           </div>
         </div>
       </div>
+
+      ${buildDocumentsSection(data.documents)}
 
       ${visibleViews.length > 0 ? `
         <div style="padding:10px 14px 8px;">

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbConnector } from '@/lib/db/connector';
-import { readDocumentBytes } from '@/lib/docs/storage';
+import { deleteDocumentFile, documentStorageService, readDocumentBytes } from '@/lib/docs/storage';
 import { getViewDetails, isProxyUserAgent } from '@/lib/tracking/view-details';
 import { isGoogleScannerIp } from '@/lib/ua-parser';
 
@@ -16,6 +16,16 @@ export async function GET(
     if (!link || !link.document) {
       return NextResponse.json({ error: 'Document not found' }, { status: 404 });
     }
+    if (documentStorageService.isExpired(link.document.createdAt)) {
+      await Promise.all([
+        deleteDocumentFile(link.document.storagePath, link.document.id),
+        dbConnector.deleteDocumentById(link.document.id),
+      ]).catch(() => {});
+      return NextResponse.json(
+        { error: 'This document has expired (30-day retention limit reached).' },
+        { status: 410 },
+      );
+    }
 
     const download = request.nextUrl.searchParams.get('download') === '1';
     const isSenderPreview = request.nextUrl.searchParams.get('preview') === '1';
@@ -26,8 +36,10 @@ export async function GET(
       undefined;
     const ua = request.headers.get('user-agent') || 'unknown';
     const isPrefetch = isProxyUserAgent(ua) || isGoogleScannerIp(rawIp);
+    const isTrackingDisabled =
+      link.trackingDisabled || link.recipient?.trackingStatus === 'OPT_OUT';
 
-    if (download && !isSenderPreview && !isPrefetch) {
+    if (download && !isSenderPreview && !isPrefetch && !isTrackingDisabled) {
       const details = getViewDetails(ua);
       await dbConnector
         .markDocumentDownloaded({
@@ -54,6 +66,8 @@ export async function GET(
         'Content-Length': String(bytes.length),
         'Cache-Control': 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'SAMEORIGIN',
+        'Content-Security-Policy': "frame-ancestors 'self'",
       },
     });
   } catch (err) {

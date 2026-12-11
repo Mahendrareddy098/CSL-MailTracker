@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbConnector } from '@/lib/db/connector';
 import { requireApiUser, isAuthResponse } from '@/lib/auth/api-auth';
+import {
+  buildTrackingPreferenceFooterHtml,
+  buildTrackingPreferenceUrl,
+  checkTrackingEligibilityBatch,
+  createPreferenceToken,
+  normalizeOptOutEmail,
+} from '@/lib/tracking/preferences';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +52,7 @@ export async function POST(request: NextRequest) {
       ...new Set(
         String(recipient)
           .split(',')
-          .map((r) => r.trim())
+          .map((r) => normalizeOptOutEmail(r))
           .filter(Boolean)
       ),
     ];
@@ -53,6 +60,15 @@ export async function POST(request: NextRequest) {
     if (recipients.length === 0) {
       return NextResponse.json({ error: 'No valid recipients' }, { status: 400 });
     }
+
+    // Check global opt-out table before creating tracking IDs or links (fails closed on DB error).
+    const eligibilityMap = await checkTrackingEligibilityBatch(recipients);
+    const recipientInputs = recipients.map((address) => {
+      const elig = eligibilityMap.get(address);
+      const trackingStatus = elig && elig.trackingAllowed ? ('TRACKED' as const) : ('OPT_OUT' as const);
+      return { address, type: 'to' as const, trackingStatus };
+    });
+    const allAllowed = recipientInputs.every((r) => r.trackingStatus === 'TRACKED');
 
     // Store one Email history record per sent email, keeping all recipients
     // in the recipient field so multi-recipient emails don't duplicate rows
@@ -63,7 +79,8 @@ export async function POST(request: NextRequest) {
       recipient: recipients.join(', '),
       sender,
       senderIp,
-      recipients: recipients.map((address) => ({ address, type: 'to' as const })),
+      deliveryMode: allAllowed ? 'shared_pixel' : 'opt_out',
+      recipients: recipientInputs,
     });
 
     const publicHost = resolvePublicHost(request, body.host);
@@ -75,16 +92,46 @@ export async function POST(request: NextRequest) {
             documentIds,
             recipients:
               email.recipients.length === 1
-                ? [{ id: email.recipients[0].id, address: email.recipients[0].address }]
+                ? [
+                    {
+                      id: email.recipients[0].id,
+                      address: email.recipients[0].address,
+                      trackingStatus: email.recipients[0].trackingStatus,
+                    },
+                  ]
                 : [],
+            trackingDisabled: !allAllowed,
           })
         : [];
 
-    console.log('[API] POST /api/emails <- Created record:', email.id);
+    let preferenceUrl: string | null = null;
+    let preferenceFooterHtml: string | null = null;
+    if (recipients.length === 1) {
+      try {
+        const issued = await createPreferenceToken(recipients[0]);
+        preferenceUrl = buildTrackingPreferenceUrl(publicHost, issued.rawToken);
+        preferenceFooterHtml = buildTrackingPreferenceFooterHtml(preferenceUrl);
+      } catch (prefErr) {
+        console.warn('[API] POST /api/emails <- Failed to issue preference token:', prefErr);
+      }
+    }
+
+    console.log(
+      '[API] POST /api/emails <- Created record:',
+      email.id,
+      '| trackingAllowed:',
+      allAllowed,
+    );
 
     return NextResponse.json(
       {
         ...email,
+        id: allAllowed ? email.id : null,
+        emailRecordId: email.id,
+        trackingAllowed: allAllowed,
+        trackingStatus: allAllowed ? 'TRACKED' : 'OPT_OUT',
+        preferenceUrl,
+        preferenceFooterHtml,
         documentLinks: createdDocLinks.map((l) => ({
           documentId: l.documentId,
           linkId: l.linkId,

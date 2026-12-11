@@ -49,38 +49,73 @@
 }
 
 :root {
-  --background: oklch(0.13 0.005 260);
-  --foreground: oklch(0.95 0 0);
-  --card: oklch(0.17 0.005 260);
-  --card-foreground: oklch(0.95 0 0);
-  --popover: oklch(0.17 0.005 260);
-  --popover-foreground: oklch(0.95 0 0);
-  --primary: oklch(0.7 0.15 250);
+  --background: oklch(0.97 0.006 255);
+  --foreground: oklch(0.14 0.025 260);
+  --card: oklch(0.995 0.003 255 / 88%);
+  --card-foreground: oklch(0.14 0.025 260);
+  --popover: oklch(0.995 0.003 255 / 96%);
+  --popover-foreground: oklch(0.14 0.025 260);
+  --primary: oklch(0.49 0.22 262);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.93 0.01 255 / 88%);
+  --secondary-foreground: oklch(0.2 0.025 260);
+  --muted: oklch(0.92 0.01 255 / 85%);
+  --muted-foreground: oklch(0.36 0.028 260);
+  --accent: oklch(0.9 0.028 260 / 88%);
+  --accent-foreground: oklch(0.14 0.025 260);
+  --destructive: oklch(0.52 0.22 25);
+  --border: oklch(0.2 0.025 260 / 15%);
+  --input: oklch(0.96 0.006 255 / 94%);
+  --ring: oklch(0.49 0.22 262);
+  --chart-1: oklch(0.55 0.21 262);
+  --chart-2: oklch(0.6 0.16 160);
+  --chart-3: oklch(0.6 0.18 300);
+  --chart-4: oklch(0.66 0.17 50);
+  --chart-5: oklch(0.6 0.16 200);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.985 0.005 255 / 80%);
+  --sidebar-foreground: oklch(0.26 0.02 260);
+  --sidebar-primary: oklch(0.55 0.21 262);
+  --sidebar-primary-foreground: oklch(0.98 0 0);
+  --sidebar-accent: oklch(0.91 0.025 262 / 80%);
+  --sidebar-accent-foreground: oklch(0.16 0.02 260);
+  --sidebar-border: oklch(0.18 0.02 260 / 10%);
+  --sidebar-ring: oklch(0.55 0.21 262);
+}
+
+.dark {
+  --background: oklch(0.11 0.012 262);
+  --foreground: oklch(0.96 0.005 260);
+  --card: oklch(0.155 0.014 262 / 72%);
+  --card-foreground: oklch(0.96 0.005 260);
+  --popover: oklch(0.16 0.014 262 / 90%);
+  --popover-foreground: oklch(0.96 0.005 260);
+  --primary: oklch(0.68 0.17 258);
   --primary-foreground: oklch(0.98 0 0);
-  --secondary: oklch(0.22 0.005 260);
-  --secondary-foreground: oklch(0.9 0 0);
-  --muted: oklch(0.22 0.005 260);
-  --muted-foreground: oklch(0.6 0.01 260);
-  --accent: oklch(0.22 0.01 260);
-  --accent-foreground: oklch(0.9 0 0);
+  --secondary: oklch(0.21 0.014 262 / 72%);
+  --secondary-foreground: oklch(0.9 0.005 260);
+  --muted: oklch(0.2 0.012 262 / 70%);
+  --muted-foreground: oklch(0.66 0.015 260);
+  --accent: oklch(0.23 0.022 262 / 78%);
+  --accent-foreground: oklch(0.96 0.005 260);
   --destructive: oklch(0.65 0.2 25);
-  --border: oklch(0.25 0.005 260);
-  --input: oklch(0.22 0.005 260);
-  --ring: oklch(0.6 0.15 250);
-  --chart-1: oklch(0.7 0.15 250);
+  --border: oklch(0.96 0.01 260 / 10%);
+  --input: oklch(0.2 0.014 262 / 80%);
+  --ring: oklch(0.66 0.18 258);
+  --chart-1: oklch(0.68 0.17 258);
   --chart-2: oklch(0.7 0.15 160);
   --chart-3: oklch(0.7 0.15 300);
-  --chart-4: oklch(0.7 0.15 50);
+  --chart-4: oklch(0.72 0.16 50);
   --chart-5: oklch(0.7 0.15 200);
-  --radius: 0.5rem;
-  --sidebar: oklch(0.15 0.005 260);
-  --sidebar-foreground: oklch(0.85 0 0);
-  --sidebar-primary: oklch(0.7 0.15 250);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.135 0.012 262 / 76%);
+  --sidebar-foreground: oklch(0.86 0.008 260);
+  --sidebar-primary: oklch(0.68 0.17 258);
   --sidebar-primary-foreground: oklch(0.98 0 0);
-  --sidebar-accent: oklch(0.22 0.01 260);
-  --sidebar-accent-foreground: oklch(0.9 0 0);
-  --sidebar-border: oklch(0.25 0.005 260);
-  --sidebar-ring: oklch(0.6 0.15 250);
+  --sidebar-accent: oklch(0.23 0.025 262 / 82%);
+  --sidebar-accent-foreground: oklch(0.96 0.005 260);
+  --sidebar-border: oklch(0.96 0.01 260 / 10%);
+  --sidebar-ring: oklch(0.66 0.18 258);
 }
 
 @layer base {
@@ -88,9 +123,104 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground transition-colors duration-200;
   }
   html {
     @apply font-sans;
   }
+}
+
+/* Subtle smoky ambient atmospheric gradient across Light and Dark modes */
+.csl-ambient-bg {
+  background-image:
+    radial-gradient(64rem 34rem at 12% -8%, rgba(99, 102, 241, 0.12), transparent 62%),
+    radial-gradient(52rem 30rem at 88% 8%, rgba(16, 185, 129, 0.07), transparent 60%),
+    radial-gradient(48rem 32rem at 52% 108%, rgba(56, 189, 248, 0.08), transparent 62%);
+  background-attachment: fixed;
+}
+
+.dark .csl-ambient-bg {
+  background-image:
+    radial-gradient(64rem 34rem at 12% -8%, rgba(99, 102, 241, 0.18), transparent 62%),
+    radial-gradient(52rem 30rem at 88% 8%, rgba(16, 185, 129, 0.1), transparent 60%),
+    radial-gradient(48rem 32rem at 52% 108%, rgba(56, 189, 248, 0.09), transparent 62%);
+}
+
+/* Glassy smoky card & interactive micro-interactions */
+.glass-surface {
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow:
+    0 10px 30px -12px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.55);
+}
+
+.dark .glass-surface {
+  box-shadow:
+    0 14px 40px -14px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.07);
+}
+
+.glass-interactive {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    background-color 180ms ease;
+}
+
+.glass-interactive:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in oklab, var(--primary) 42%, transparent);
+  box-shadow:
+    0 14px 36px -12px rgba(99, 102, 241, 0.22),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.65);
+}
+
+.dark .glass-interactive:hover {
+  box-shadow:
+    0 16px 42px -12px rgba(99, 102, 241, 0.25),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+}
+
+.glass-row {
+  transition:
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.glass-row:hover {
+  background-color: color-mix(in oklab, var(--primary) 7%, transparent);
+  box-shadow: inset 3px 0 0 0 var(--primary);
+}
+
+/* Native browser virtualization for low-latency table scrolling */
+.csl-virtual-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+
+.csl-scrollbar::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.csl-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.csl-scrollbar::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--foreground) 18%, transparent);
+  border-radius: 9999px;
+}
+
+.csl-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--foreground) 32%, transparent);
+}
+
+/* Hide Next.js DevTools floating button / error badge on all routes in dev mode */
+nextjs-portal,
+[data-nextjs-toast],
+[data-nextjs-dialog-overlay] {
+  display: none !important;
 }

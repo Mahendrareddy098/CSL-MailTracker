@@ -51,6 +51,7 @@ export async function GET(request: NextRequest) {
     const normSenderIp = normalizeIp(email.senderIp);
     const firstRecipientId = email.recipients?.[0]?.id ?? null;
     const isMultiRecipient = (email.recipients?.length ?? 0) > 1;
+    const selfOpenWindowMs = email.deliveryMode === 'smtp' ? 5_000 : 60_000;
     const uniqueIps = new Set(email.views.map((v) => v.ipAddress).filter(Boolean));
     const classifiedViews = email.views.map((v) => {
       const normViewIp = normalizeIp(v.ipAddress);
@@ -61,7 +62,7 @@ export async function GET(request: NextRequest) {
         normSenderIp &&
           normViewIp &&
           normSenderIp === normViewIp &&
-          ageMs < 60_000 &&
+          ageMs < selfOpenWindowMs &&
           isFirstOrSingleRecipient,
       );
       const category = classifyView({
@@ -96,6 +97,42 @@ export async function GET(request: NextRequest) {
     );
     const directViews = countedViews.length;
     const proxyViews = classifiedViews.filter((v) => v.category === 'proxy').length;
+    const applePrefetchViews = classifiedViews.filter((v) => v.category === 'apple_proxy').length;
+
+    const documents = (email.documents ?? []).map((doc) => {
+      const downloadsCount = doc.views.filter((v) => v.downloaded).length;
+      const totalDurationSeconds = doc.links.reduce((sum, link) => {
+        const linkViews = doc.views.filter((v) => v.linkId === link.id);
+        const maxDuration = linkViews.reduce((max, v) => Math.max(max, v.durationSeconds), 0);
+        return sum + maxDuration;
+      }, 0);
+      return {
+        id: doc.id,
+        filename: doc.filename,
+        sizeBytes: doc.sizeBytes,
+        viewsCount: doc.views.length,
+        downloadsCount,
+        totalDurationSeconds,
+        perRecipient: doc.links.map((link) => {
+          const linkViews = doc.views.filter((v) => v.linkId === link.id);
+          const totalPages = linkViews.reduce((max, v) => Math.max(max, v.totalPages ?? 0), 0);
+          const uniquePages = new Set(linkViews.flatMap((v) => v.viewedPages ?? []));
+          const pagesViewedCount =
+            uniquePages.size > 0
+              ? uniquePages.size
+              : linkViews.reduce((max, v) => Math.max(max, v.pagesViewedCount ?? 0), 0);
+          return {
+            recipientAddress: link.recipientAddress ?? null,
+            viewsCount: linkViews.length,
+            durationSeconds: linkViews.reduce((max, v) => Math.max(max, v.durationSeconds), 0),
+            pagesViewedCount,
+            totalPages,
+            downloaded: linkViews.some((v) => v.downloaded),
+            lastViewedAt: linkViews[0]?.viewedAt ?? null,
+          };
+        }),
+      };
+    });
 
     return NextResponse.json({
       id: email.id,
@@ -107,9 +144,11 @@ export async function GET(request: NextRequest) {
       confirmedViews: directViews,
       directViews,
       proxyViews,
+      applePrefetchViews,
       uniqueIps: uniqueIps.size,
       lastView: countedViews[0]?.viewedAt || null,
       views: classifiedViews,
+      documents,
     });
   } catch (error) {
     console.error('Error searching emails:', error);

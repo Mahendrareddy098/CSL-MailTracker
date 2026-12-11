@@ -7,9 +7,12 @@ export type EmailRecipient = {
   address: string;
   type: string;
   deliveryStatus?: string;
+  trackingStatus?: string;
   sentAt?: Date | null;
   deliveryError?: string | null;
 };
+
+export type StatusFilter = 'all' | 'tracked' | 'opt_out';
 
 export type ViewLog = {
   id: string;
@@ -46,6 +49,9 @@ export type EmailDocumentView = {
   recipientId: string | null;
   viewedAt: Date;
   durationSeconds: number;
+  pagesViewedCount?: number;
+  totalPages?: number;
+  viewedPages?: number[];
   downloaded: boolean;
   downloadedAt: Date | null;
   ipAddress: string | null;
