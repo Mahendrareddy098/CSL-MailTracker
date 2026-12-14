@@ -23,12 +23,12 @@ export function SidebarNav({ username, hasSession = false }: { username?: string
   return (
     <aside className="w-56 border-r border-border/80 bg-sidebar/80 backdrop-blur-xl flex flex-col h-screen fixed left-0 top-0 z-30">
       <div className="p-5 border-b border-border/80">
-        <Link href="/overview" className="group flex items-center gap-2.5">
-          <div className="bg-primary/15 border border-primary/25 p-1.5 rounded-lg transition-transform duration-200 group-hover:scale-105">
+        <div className="flex items-center gap-2.5 select-none">
+          <div className="bg-primary/15 border border-primary/25 p-1.5 rounded-lg">
             <Radar className="w-5 h-5 text-primary" />
           </div>
           <span className="text-base font-semibold tracking-tight text-foreground">CSL - MailTracker</span>
-        </Link>
+        </div>
       </div>
 
       <nav className="flex-1 p-3 space-y-1">

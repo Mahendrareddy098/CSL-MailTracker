@@ -112,6 +112,7 @@ async function injectPixelBeforeSend(
   const trackingAllowed = primaryEmail.trackingAllowed !== false && Boolean(primaryId);
 
   normalizeComposeBodyDom(body);
+  stripDocRemoveControls(body);
   applyRegisteredDocLinksToBody(body, emails, getApiConfigSync().host);
   appendPreferenceFooterToDom(body, primaryEmail.preferenceUrl);
 
@@ -303,6 +304,8 @@ const ATTACH_BYPASS_ATTR = 'data-csl-attach-bypass';
 const ATTACH_MENU_ID = 'csl-mailsuite-attach-menu';
 const DOC_CARD_ATTR = 'data-csl-doc-card';
 const DOC_ID_ATTR = 'data-csl-doc-id';
+const DOC_REMOVE_ATTR = 'data-csl-doc-remove';
+const DOC_SPACER_ATTR = 'data-csl-doc-spacer';
 const DOC_INPUT_ATTR = 'data-csl-doc-input';
 
 type CapturedAttachment = GroupAttachmentPayload & { size: number };
@@ -326,7 +329,7 @@ function createComposeDocCardElement(doc: UploadedDocument, rawHost: string): HT
   wrapper.setAttribute(DOC_CARD_ATTR, 'true');
   wrapper.setAttribute(DOC_ID_ATTR, doc.id);
   wrapper.setAttribute('contenteditable', 'false');
-  wrapper.style.cssText = 'margin:10px 0 6px 0;';
+  wrapper.style.cssText = 'margin:10px 0 6px 0;display:inline-flex;align-items:center;gap:6px;max-width:100%;vertical-align:middle;';
 
   const anchor = document.createElement('a');
   anchor.href = `${host}/d/${doc.id}?pending=1`;
@@ -342,8 +345,69 @@ function createComposeDocCardElement(doc: UploadedDocument, rawHost: string): HT
   meta.textContent = `(${formatDocSize(doc.sizeBytes)} \u00B7 View document)`;
   anchor.appendChild(meta);
 
+  const removeBtn = document.createElement('button');
+  removeBtn.type = 'button';
+  removeBtn.setAttribute(DOC_REMOVE_ATTR, doc.id);
+  removeBtn.setAttribute('title', `Remove ${doc.filename}`);
+  removeBtn.setAttribute('aria-label', `Remove ${doc.filename}`);
+  removeBtn.textContent = '\u00D7';
+  removeBtn.style.cssText =
+    'display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:9999px;border:1px solid #dadce0;background:#ffffff;color:#5f6368;font-size:15px;font-weight:600;line-height:1;cursor:pointer;flex-shrink:0;padding:0;';
+
   wrapper.appendChild(anchor);
+  wrapper.appendChild(removeBtn);
   return wrapper;
+}
+
+function stripDocRemoveControls(container: Element): void {
+  const buttons = container.querySelectorAll(`[${DOC_REMOVE_ATTR}]`);
+  for (const btn of Array.from(buttons)) {
+    const parent = btn.parentElement;
+    btn.remove();
+    if (parent && parent.hasAttribute(DOC_CARD_ATTR)) {
+      parent.style.display = '';
+    }
+  }
+}
+
+function removeTrackedDocumentFromCompose(composeWindow: Element, docId: string): void {
+  if (!docId) return;
+  const docs = composeDocsMap.get(composeWindow) ?? [];
+  const removed = docs.find((d) => d.id === docId);
+  composeDocsMap.set(
+    composeWindow,
+    docs.filter((d) => d.id !== docId),
+  );
+
+  const body = getComposeBody(composeWindow);
+  if (body) {
+    const cards = Array.from(body.querySelectorAll<HTMLElement>(`[${DOC_ID_ATTR}="${docId}"]`));
+    for (const card of cards) {
+      const next = card.nextElementSibling;
+      if (
+        next &&
+        (next.hasAttribute(DOC_SPACER_ATTR) ||
+          (next.tagName === 'DIV' && !(next.textContent || '').trim() && !next.querySelector('img,a,table')))
+      ) {
+        next.remove();
+      }
+      card.remove();
+    }
+    const strayAnchors = Array.from(body.querySelectorAll<HTMLAnchorElement>(`a[href*="/d/${docId}"]`));
+    for (const anchor of strayAnchors) {
+      const cardParent = anchor.closest<HTMLElement>(`[${DOC_CARD_ATTR}]`);
+      if (cardParent) {
+        cardParent.remove();
+      } else {
+        anchor.remove();
+      }
+    }
+    body.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  if (removed) {
+    showToast(`CSL - MailTracker: Removed "${removed.filename}".`, 'info');
+  }
 }
 
 const PREF_FOOTER_ATTR = 'data-csl-pref-footer';
@@ -386,6 +450,7 @@ function insertDocCardIntoComposeBody(body: Element, cardEl: HTMLElement): void 
   }
   if (!cardEl.nextSibling) {
     const spacer = document.createElement('div');
+    spacer.setAttribute(DOC_SPACER_ATTR, 'true');
     spacer.appendChild(document.createElement('br'));
     cardEl.parentElement?.insertBefore(spacer, cardEl.nextSibling);
   }
@@ -394,20 +459,25 @@ function insertDocCardIntoComposeBody(body: Element, cardEl: HTMLElement): void 
 function getActiveDocumentIdsInCompose(composeWindow: Element, body: Element | null): string[] {
   const docs = composeDocsMap.get(composeWindow) ?? [];
   if (docs.length === 0) return [];
+  const activeDocs: UploadedDocument[] = [];
   const activeIds: string[] = [];
   const seen = new Set<string>();
   for (const doc of docs) {
     if (seen.has(doc.id)) continue;
+    const cardAnchor = body?.querySelector<HTMLAnchorElement>(`[${DOC_ID_ATTR}="${doc.id}"] a[href]`);
+    const hrefAnchor = body?.querySelector<HTMLAnchorElement>(`a[href*="/d/${doc.id}"]`);
+    const anchor = cardAnchor ?? hrefAnchor;
     const presentInBody = body
-      ? Boolean(
-        body.querySelector(`[${DOC_ID_ATTR}="${doc.id}"]`) ||
-        body.querySelector(`a[href*="/d/${doc.id}"]`),
-      )
+      ? Boolean(anchor && (anchor.textContent || '').trim().length > 0)
       : true;
     if (presentInBody) {
       seen.add(doc.id);
       activeIds.push(doc.id);
+      activeDocs.push(doc);
     }
+  }
+  if (body && activeDocs.length !== docs.length) {
+    composeDocsMap.set(composeWindow, activeDocs);
   }
   return activeIds;
 }
@@ -745,9 +815,36 @@ function resolveTargetCompose(hint?: Element | null): Element | null {
   return visible.length === 1 ? visible[0] : (visible[visible.length - 1] ?? windows[0] ?? null);
 }
 
+function syncCapturedFilesWithDomChips(composeWindow: Element): CapturedAttachment[] {
+  const captured = composeFilesMap.get(composeWindow) ?? [];
+  if (captured.length === 0) return [];
+  const chips = getComposeAttachmentChips(composeWindow);
+  if (chips.length === 0) {
+    composeFilesMap.delete(composeWindow);
+    return [];
+  }
+  const chipTexts = chips.map((c) =>
+    `${c.getAttribute?.('aria-label') || ''} ${c.getAttribute?.('data-tooltip') || ''} ${c.closest('.aZo, .vI, .dO')?.textContent || c.parentElement?.textContent || ''}`.trim(),
+  );
+  const used = new Set<number>();
+  const kept: CapturedAttachment[] = [];
+  for (const text of chipTexts) {
+    const idx = captured.findIndex((att, i) => !used.has(i) && text.includes(att.filename));
+    if (idx >= 0) {
+      used.add(idx);
+      kept.push(captured[idx]);
+    }
+  }
+  if (kept.length === chips.length) {
+    composeFilesMap.set(composeWindow, kept);
+    return kept;
+  }
+  return captured;
+}
+
 function captureFilesForCompose(composeWindow: Element, fileList: FileList | null | undefined): void {
   if (!fileList || fileList.length === 0) return;
-  const existing = composeFilesMap.get(composeWindow) ?? [];
+  const existing = syncCapturedFilesWithDomChips(composeWindow);
   let runningBytes = existing.reduce((sum, f) => sum + f.size, 0);
 
   for (const file of Array.from(fileList)) {
@@ -783,7 +880,10 @@ function matchAttachmentsForDomChips(
   composeWindow: Element,
   chips: HTMLElement[],
 ): { canUseSmtp: boolean; attachments: GroupAttachmentPayload[] } {
-  if (chips.length === 0) return { canUseSmtp: true, attachments: [] };
+  if (chips.length === 0) {
+    composeFilesMap.delete(composeWindow);
+    return { canUseSmtp: true, attachments: [] };
+  }
   if (isAttachmentUploadInProgress(composeWindow)) {
     return { canUseSmtp: false, attachments: [] };
   }
@@ -792,7 +892,9 @@ function matchAttachmentsForDomChips(
     return { canUseSmtp: false, attachments: [] };
   }
 
-  const chipTexts = chips.map((c) => (c.closest('.aZo, .vI, .dO')?.textContent || c.parentElement?.textContent || '').trim());
+  const chipTexts = chips.map((c) =>
+    `${c.getAttribute?.('aria-label') || ''} ${c.getAttribute?.('data-tooltip') || ''} ${c.closest('.aZo, .vI, .dO')?.textContent || c.parentElement?.textContent || ''}`.trim(),
+  );
   const used = new Set<number>();
   const matched: CapturedAttachment[] = [];
 
@@ -804,10 +906,11 @@ function matchAttachmentsForDomChips(
     }
   }
 
-  if (matched.length !== chips.length && captured.length === chips.length) {
+  if (matched.length === chips.length) {
+    composeFilesMap.set(composeWindow, matched);
     return {
-      canUseSmtp: captured.reduce((s, a) => s + a.size, 0) <= MAX_SMTP_ATTACHMENT_BYTES,
-      attachments: captured.map(({ filename, contentType, contentBase64 }) => ({
+      canUseSmtp: matched.reduce((s, a) => s + a.size, 0) <= MAX_SMTP_ATTACHMENT_BYTES,
+      attachments: matched.map(({ filename, contentType, contentBase64 }) => ({
         filename,
         contentType,
         contentBase64,
@@ -815,10 +918,10 @@ function matchAttachmentsForDomChips(
     };
   }
 
-  if (matched.length === chips.length) {
+  if (captured.length === chips.length) {
     return {
-      canUseSmtp: matched.reduce((s, a) => s + a.size, 0) <= MAX_SMTP_ATTACHMENT_BYTES,
-      attachments: matched.map(({ filename, contentType, contentBase64 }) => ({
+      canUseSmtp: captured.reduce((s, a) => s + a.size, 0) <= MAX_SMTP_ATTACHMENT_BYTES,
+      attachments: captured.map(({ filename, contentType, contentBase64 }) => ({
         filename,
         contentType,
         contentBase64,
@@ -960,12 +1063,14 @@ function hookSendButton(composeWindow: Element) {
             };
 
             const idempotencyKey = getOrCreateSendKey(composeWindow);
+            const cleanBody = body.cloneNode(true) as Element;
+            stripDocRemoveControls(cleanBody);
             const groupResult = await sendGroupEmail({
               subject,
               to: grouped.to,
               cc: grouped.cc,
               bcc: grouped.bcc,
-              html: body.innerHTML,
+              html: cleanBody.innerHTML,
               sender,
               idempotencyKey,
               ...(attachments.length > 0 ? { attachments } : {}),
@@ -1152,17 +1257,36 @@ function processComposeWindows() {
       win.addEventListener('focusin', () => {
         lastActiveComposeWindow = win;
       }, true);
-      win.addEventListener('mousedown', () => {
+      win.addEventListener('mousedown', (e) => {
         lastActiveComposeWindow = win;
+        const target = e.target as Element | null;
+        if (target?.closest?.(`[${DOC_REMOVE_ATTR}]`)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }, true);
       win.addEventListener('click', (e) => {
         lastActiveComposeWindow = win;
         const target = e.target as Element | null;
-        const removeBtn = target?.closest?.('[aria-label*="Remove attachment" i], [data-tooltip*="Remove attachment" i]');
+        const docRemoveBtn = target?.closest?.<HTMLElement>(`[${DOC_REMOVE_ATTR}]`);
+        if (docRemoveBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          const docId =
+            docRemoveBtn.getAttribute(DOC_REMOVE_ATTR) ||
+            docRemoveBtn.closest<HTMLElement>(`[${DOC_ID_ATTR}]`)?.getAttribute(DOC_ID_ATTR) ||
+            '';
+          removeTrackedDocumentFromCompose(win, docId);
+          return;
+        }
+        const removeBtn = target?.closest?.(
+          '[aria-label*="Remove attachment" i], [data-tooltip*="Remove attachment" i], .vq, .aZo [role="button"], .vI [role="button"], .dO [role="button"]',
+        );
         if (removeBtn) {
           const list = composeFilesMap.get(win);
           if (list && list.length > 0) {
-            const chipText = (removeBtn.closest('.aZo, .vI, .dO')?.textContent || removeBtn.parentElement?.textContent || '').trim();
+            const chipText = `${removeBtn.getAttribute('aria-label') || ''} ${removeBtn.getAttribute('data-tooltip') || ''} ${removeBtn.closest('.aZo, .vI, .dO')?.textContent || removeBtn.parentElement?.textContent || ''}`.trim();
             const idx = list.findIndex((att) => chipText.includes(att.filename));
             if (idx >= 0) {
               list.splice(idx, 1);
