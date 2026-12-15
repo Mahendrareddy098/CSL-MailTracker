@@ -17,6 +17,7 @@ export function SidebarNav({ username, hasSession = false }: { username?: string
 
   const handleSignOut = async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
+    router.replace('/login');
     router.refresh();
   };
 

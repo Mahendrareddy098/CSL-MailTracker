@@ -13,7 +13,7 @@ export async function GET(request: NextRequest) {
   if (isAuthResponse(auth)) return auth;
 
   try {
-    const data = await listGlobalOptOutRecords();
+    const data = await listGlobalOptOutRecords(auth.id);
     return NextResponse.json(
       {
         ...data,

@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import { Radar } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { buttonVariants } from '@/components/ui/button';
 import {
   Card,
   CardContent,
@@ -14,13 +14,17 @@ import {
 
 type Mode = 'login' | 'register';
 
-export function AuthForm({ mode }: { mode: Mode }) {
+export function AuthForm({
+  mode,
+  returnTo = '/overview',
+  authError,
+}: {
+  mode: Mode;
+  returnTo?: string;
+  authError?: string;
+}) {
   const [loading, setLoading] = useState(false);
-
-  const handleGoogleSignIn = () => {
-    setLoading(true);
-    window.location.assign('/api/auth/google/start');
-  };
+  const googleStartHref = `/api/auth/google/start?mode=web&returnTo=${encodeURIComponent(returnTo)}`;
 
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
@@ -37,25 +41,35 @@ export function AuthForm({ mode }: { mode: Mode }) {
         <Card>
           <CardHeader>
             <CardTitle>
-              {mode === 'login' ? 'Welcome back' : 'Get started'}
+              {mode === 'login' ? 'Sign in to CSL - MailTracker' : 'Get started'}
             </CardTitle>
             <CardDescription>
-              Continue securely with your Google account.
-              New users will automatically get an account.
+              Sign in with your Google account to view your private email and document tracking dashboard.
             </CardDescription>
           </CardHeader>
 
           <CardContent>
-            <Button
-              type="button"
-              size="lg"
-              variant="outline"
-              className="w-full"
-              onClick={handleGoogleSignIn}
-              disabled={loading}
+            {authError && (
+              <div
+                role="alert"
+                className="mb-4 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {authError}
+              </div>
+            )}
+
+            <a
+              href={googleStartHref}
+              onClick={() => setLoading(true)}
+              aria-disabled={loading}
+              className={buttonVariants({
+                variant: 'outline',
+                size: 'lg',
+                className: loading ? 'w-full pointer-events-none opacity-60' : 'w-full',
+              })}
             >
               {loading ? 'Redirecting to Google...' : 'Continue with Google'}
-            </Button>
+            </a>
 
             <p className="mt-4 text-center text-xs text-muted-foreground">
               By continuing, you agree to use your Google account

@@ -9,7 +9,7 @@ export default async function TrackingPreferencesDashboardPage() {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
 
-  const data = await listGlobalOptOutRecords();
+  const data = await listGlobalOptOutRecords(user.id);
 
   return (
     <PreferencesPage

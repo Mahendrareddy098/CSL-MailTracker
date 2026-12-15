@@ -17,8 +17,11 @@ export async function DELETE(
     // Ownership check: the email must belong to the authenticated user,
     // otherwise any user could delete views on someone else's email.
     const email = await dbConnector.getEmailById(id);
-    if (!email || email.userId !== auth.id) {
+    if (!email) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
+    if (email.userId !== auth.id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
     const since = new Date(Date.now() - 5 * 60_000);

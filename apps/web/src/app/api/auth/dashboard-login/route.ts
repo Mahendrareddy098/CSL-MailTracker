@@ -19,20 +19,29 @@ export async function GET(request: NextRequest) {
   const returnTo = sanitizeReturnPath(request.nextUrl.searchParams.get('returnTo'));
   const origin = resolvePublicOrigin(request);
   const destination = new URL(returnTo, origin);
+  const loginFallback = (authError?: string) => {
+    const loginUrl = new URL('/login', origin);
+    if (returnTo !== '/overview') {
+      loginUrl.searchParams.set('returnTo', returnTo);
+    }
+    if (authError) {
+      loginUrl.searchParams.set('authError', authError);
+    }
+    return NextResponse.redirect(loginUrl);
+  };
 
   if (!code) {
-    return NextResponse.redirect(destination);
+    return loginFallback();
   }
 
   const userId = consumeDashboardLoginCode(code);
   if (!userId) {
-    destination.searchParams.set('authError', 'Dashboard link expired. Reopen from the extension popup.');
-    return NextResponse.redirect(destination);
+    return loginFallback('Dashboard link expired. Reopen from the extension popup.');
   }
 
   const user = await dbConnector.getUserById(userId);
   if (!user) {
-    return NextResponse.redirect(destination);
+    return loginFallback('Account not found. Please sign in with Google.');
   }
 
   const sessionToken = generateToken();

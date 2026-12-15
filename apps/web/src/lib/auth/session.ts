@@ -32,11 +32,9 @@ export async function getSessionCookieUser(): Promise<SessionUser | null> {
 }
 
 /**
- * Resolve the active dashboard user: uses the session cookie when present,
- * or falls back to the default local account since the web login page is disabled.
+ * Resolve the active dashboard user strictly from the verified session cookie.
+ * Unauthenticated visitors always receive null so private pages redirect to /login.
  */
 export async function getCurrentUser(): Promise<SessionUser | null> {
-  const sessionUser = await getSessionCookieUser();
-  if (sessionUser) return sessionUser;
-  return dbConnector.getDefaultUser();
+  return getSessionCookieUser();
 }

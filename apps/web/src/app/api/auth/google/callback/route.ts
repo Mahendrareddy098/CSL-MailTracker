@@ -30,8 +30,12 @@ function redirectWithError(
     return NextResponse.redirect(target);
   }
   const fallbackOrigin = resolvePublicOrigin(request);
-  const target = new URL(sanitizeReturnPath(state?.returnTo), fallbackOrigin);
+  const target = new URL('/login', fallbackOrigin);
   target.searchParams.set('authError', message);
+  const returnTo = sanitizeReturnPath(state?.returnTo);
+  if (returnTo !== '/overview') {
+    target.searchParams.set('returnTo', returnTo);
+  }
   return NextResponse.redirect(target);
 }
 

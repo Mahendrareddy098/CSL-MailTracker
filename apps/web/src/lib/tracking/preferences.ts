@@ -212,8 +212,42 @@ export class TrackingPreferenceService {
     };
   }
 
-  async listAllRecords() {
+  async listAllRecords(userId?: string) {
+    let scopedEmails: string[] | null = null;
+    if (userId) {
+      const [recipientRows, emailRows] = await Promise.all([
+        prisma.emailRecipient.findMany({
+          where: { email: { userId } },
+          select: { address: true },
+          distinct: ['address'],
+        }),
+        prisma.email.findMany({
+          where: { userId },
+          select: { recipient: true },
+        }),
+      ]);
+      const addrSet = new Set<string>();
+      for (const row of recipientRows) {
+        const clean = this.normalizeEmail(row.address);
+        if (clean) addrSet.add(clean);
+      }
+      for (const row of emailRows) {
+        for (const part of row.recipient.split(',')) {
+          const clean = this.normalizeEmail(part);
+          if (clean) addrSet.add(clean);
+        }
+      }
+      scopedEmails = [...addrSet];
+      if (scopedEmails.length === 0) {
+        return {
+          records: [],
+          summary: { total: 0, optedOut: 0, optedIn: 0 },
+        };
+      }
+    }
+
     const rows = await prisma.globalTrackingOptOut.findMany({
+      where: scopedEmails ? { email: { in: scopedEmails } } : undefined,
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
     });
     let optedOut = 0;
@@ -415,7 +449,8 @@ export const getPreferenceStatus = (
   email: string,
   deps?: Pick<PreferenceStoreDeps, 'findOptOutByEmail'>,
 ) => trackingPreferenceService.getStatus(email, deps);
-export const listGlobalOptOutRecords = () => trackingPreferenceService.listAllRecords();
+export const listGlobalOptOutRecords = (userId?: string) =>
+  trackingPreferenceService.listAllRecords(userId);
 export const setPreferenceStatus = (
   email: string,
   status: TrackingPreferenceStatus,

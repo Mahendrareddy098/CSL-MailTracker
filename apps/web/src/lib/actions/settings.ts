@@ -13,7 +13,7 @@ export async function saveSmtpSettingsAction(smtpUserRaw: string, appPasswordRaw
 }> {
   const user = await getCurrentUser();
   if (!user) {
-    return { ok: false, smtpUser: null, error: 'No active account found in database.' };
+    return { ok: false, smtpUser: null, error: 'Unauthorized' };
   }
 
   const smtpUser = smtpUserRaw.trim().toLowerCase();

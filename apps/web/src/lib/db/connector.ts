@@ -384,13 +384,6 @@ export class DatabaseRepository {
     return prisma.user.findUnique({ where: { apiToken } });
   }
 
-  async getDefaultUser() {
-    return prisma.user.findFirst({
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, username: true },
-    });
-  }
-
   async getUserSmtpConfig(userId: string) {
     return prisma.user.findUnique({
       where: { id: userId },
