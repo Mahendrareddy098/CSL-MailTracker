@@ -1335,10 +1335,8 @@ function processEmailView() {
   scrubSenderTrackingPixels();
 
   if (!isInEmailView()) {
-    if (lastEmailKey !== null) {
-      removeSidebar();
-      lastEmailKey = null;
-    }
+    removeSidebar();
+    lastEmailKey = null;
     return;
   }
 
@@ -1472,6 +1470,9 @@ async function init() {
       return;
     }
     lastEmailKey = null;
+    if (!isInEmailView()) {
+      removeSidebar();
+    }
     invalidateListIconCache();
     runSafe('processEmailView', processEmailView);
     runSafe('processListIcons', processListIcons);

@@ -1,6 +1,6 @@
 import { fetchAllTrackingStatuses, type EmailStatus } from './api';
 import { getTrackingEnabledSync } from './storage';
-import { getEmailRows, getRowSubject, getRowTimestampCell } from './gmail';
+import { getEmailRows, getRowSubject, getRowTimestampCell, isNonMailGmailView } from './gmail';
 
 const ICON_ATTR = 'data-csl-mailsuite-eye';
 const VIEWED_ATTR = 'data-csl-mailsuite-viewed';
@@ -80,7 +80,7 @@ function removeAllIcons() {
 }
 
 export async function processListIcons() {
-  if (!getTrackingEnabledSync()) {
+  if (!getTrackingEnabledSync() || isNonMailGmailView()) {
     removeAllIcons();
     return;
   }

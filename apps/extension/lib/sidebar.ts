@@ -1,5 +1,5 @@
 import { fetchTrackingData, type TrackingData } from './api';
-import { isSenderViewingOpenEmail } from './gmail';
+import { isInEmailView, isSenderViewingOpenEmail } from './gmail';
 
 const SIDEBAR_ID = 'csl-mailsuite-sidebar';
 const SIDEBAR_WIDTH = 320;
@@ -234,9 +234,17 @@ function bindCloseButton(sidebar: HTMLElement) {
 }
 
 export function removeSidebar() {
-  document.querySelectorAll(SIDEBAR_SELECTOR).forEach((sidebar) => sidebar.remove());
-
+  renderToken += 1;
+  const sidebars = document.querySelectorAll(SIDEBAR_SELECTOR);
   const shell = document.querySelector<HTMLElement>(`[${SHELL_WIDTH_ATTR}]`);
+  const layout = document.querySelector<HTMLElement>(`[${LAYOUT_DISPLAY_ATTR}]`);
+  const main = document.querySelector<HTMLElement>(`[${MAIN_FLEX_ATTR}]`);
+  if (sidebars.length === 0 && !shell && !layout && !main) {
+    return;
+  }
+
+  sidebars.forEach((sidebar) => sidebar.remove());
+
   if (shell) {
     shell.style.width = shell.getAttribute(SHELL_WIDTH_ATTR) || '';
     shell.style.minWidth = '';
@@ -244,7 +252,6 @@ export function removeSidebar() {
     shell.removeAttribute(SHELL_WIDTH_ATTR);
   }
 
-  const layout = document.querySelector<HTMLElement>(`[${LAYOUT_DISPLAY_ATTR}]`);
   if (layout) {
     layout.style.display = layout.getAttribute(LAYOUT_DISPLAY_ATTR) || '';
     layout.style.alignItems = layout.getAttribute(LAYOUT_ALIGN_ATTR) || '';
@@ -254,7 +261,6 @@ export function removeSidebar() {
     layout.removeAttribute(LAYOUT_OVERFLOW_ATTR);
   }
 
-  const main = document.querySelector<HTMLElement>(`[${MAIN_FLEX_ATTR}]`);
   if (main) {
     main.style.flex = main.getAttribute(MAIN_FLEX_ATTR) || '';
     main.style.minWidth = main.getAttribute(MAIN_MIN_WIDTH_ATTR) || '';
@@ -264,12 +270,12 @@ export function removeSidebar() {
 }
 
 export async function renderSidebar(subject: string) {
-  const token = ++renderToken;
   removeSidebar();
+  const token = renderToken;
 
   const data = await fetchTrackingData(subject, isSenderViewingOpenEmail());
   if (token !== renderToken) return;
-  if (!data) return;
+  if (!data || !isInEmailView()) return;
 
   // The API filters sender self-opens by matching IP. Avoid deleting recent
   // view rows here, since that could erase a real recipient open near send time.

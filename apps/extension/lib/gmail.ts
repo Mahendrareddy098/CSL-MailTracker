@@ -705,7 +705,28 @@ export function getSendButton(composeWindow: Element): HTMLElement | null {
   return firstMatch;
 }
 
+function isVisibleDomElement(el: Element | null): el is HTMLElement {
+  if (!(el instanceof HTMLElement)) return false;
+  return el.getClientRects().length > 0;
+}
+
+export function isNonMailGmailView(): boolean {
+  const cleanHash = window.location.hash.replace(/^#/, '').split('?')[0].toLowerCase();
+  const topRoute = cleanHash.split('/')[0] || '';
+  if (topRoute === 'chat' || topRoute === 'calls' || topRoute === 'meet' || topRoute === 'hangouts') {
+    return true;
+  }
+  const chatSearch = document.querySelector(
+    'input[aria-label="Search chat"], input[aria-label="Search in chat"]',
+  );
+  if (isVisibleDomElement(chatSearch)) {
+    return true;
+  }
+  return false;
+}
+
 export function getOpenEmailSubject(): string | null {
+  if (isNonMailGmailView()) return null;
   const selectors = [
     'h2[data-thread-perm-id]',
     'div[role="main"] h2.hP',
@@ -714,9 +735,12 @@ export function getOpenEmailSubject(): string | null {
     'div[role="main"] h2',
   ];
   for (const sel of selectors) {
-    const el = document.querySelector(sel);
-    const text = el?.textContent?.trim();
-    if (text) return text;
+    const matches = document.querySelectorAll(sel);
+    for (const el of Array.from(matches)) {
+      if (!isVisibleDomElement(el)) continue;
+      const text = el.textContent?.trim();
+      if (text) return text;
+    }
   }
   return null;
 }
@@ -785,14 +809,17 @@ export function getRowTimestampCell(row: HTMLTableRowElement): HTMLElement | nul
 }
 
 export function isInEmailView(): boolean {
-  const hash = window.location.hash.replace('#', '');
-  const parts = hash.split('/');
+  if (isNonMailGmailView()) return false;
+
+  const cleanHash = window.location.hash.replace(/^#/, '').split('?')[0];
+  const parts = cleanHash.split('/').filter(Boolean);
   if (parts.length < 2 || parts[parts.length - 1].length <= 10) return false;
 
-  return !!(
-    document.querySelector('div[role="main"] div.adn') ||
-    document.querySelector('h2[data-thread-perm-id]') ||
-    document.querySelector('div[role="main"] h2.hP') ||
-    document.querySelector('div[role="main"] h2')
+  const candidates = document.querySelectorAll(
+    'div[role="main"] div.adn, h2[data-thread-perm-id], div[role="main"] h2.hP, div[role="main"] h2',
   );
+  for (const el of Array.from(candidates)) {
+    if (isVisibleDomElement(el)) return true;
+  }
+  return false;
 }
